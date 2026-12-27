@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const actionDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(actionDir, "..");
 
-const TOTAL_BUDGET_BYTES = 48_000;
+const TOTAL_BUDGET_BYTES = 50_000;
 const BUNDLE_OUTFILE = "../dist/bundle.js";
 
 const shims = [

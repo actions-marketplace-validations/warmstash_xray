@@ -80,21 +80,27 @@ export type UploadStatus =
   | "http_error"
   | "error";
 
+export interface UploadResult {
+  status: UploadStatus;
+  previewUrl?: string;
+  previewExpiresAt?: number;
+}
+
 const skip = (reason: string) => core.info(`xray: cloud upload skipped (${reason})`);
 
-export async function uploadXrayReportDetailed(
+export async function uploadXrayReportWithResult(
   opts: UploadReportOptions,
-): Promise<UploadStatus> {
+): Promise<UploadResult> {
   const env = opts.env ?? process.env;
   if (isTelemetryDisabled(env)) {
     skip("disabled via WARMSTASH_DISABLE_TELEMETRY");
-    return "disabled";
+    return { status: "disabled" };
   }
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 5000;
   const rawBase = opts.serverUrl.trim().replace(/\/+$/, "");
   if (!rawBase || !existsSync(opts.reportJsonPath)) {
-    return "error";
+    return { status: "error" };
   }
   let baseUrl: string;
   try {
@@ -103,7 +109,7 @@ export async function uploadXrayReportDetailed(
       .replace(/\/+$/, "");
   } catch (err) {
     skip(err instanceof Error ? err.message : String(err));
-    return "error";
+    return { status: "error" };
   }
   let token: string | null = null;
   try {
@@ -146,18 +152,49 @@ export async function uploadXrayReportDetailed(
     });
     if (!resp.ok) {
       skip(`HTTP ${resp.status}`);
-      return token ? "http_error" : "oidc_unavailable";
+      return { status: token ? "http_error" : "oidc_unavailable" };
     }
     if (token) {
+      let previewUrl: string | undefined;
+      let previewExpiresAt: number | undefined;
+      try {
+        const body = (await resp.json()) as {
+          preview_url?: unknown;
+          preview_expires_at?: unknown;
+        };
+        if (typeof body.preview_url === "string" && body.preview_url.trim().length > 0) {
+          try {
+            previewUrl = assertHttpsUrl(body.preview_url.trim(), "preview_url", env).toString();
+            if (
+              typeof body.preview_expires_at === "number" &&
+              Number.isFinite(body.preview_expires_at) &&
+              body.preview_expires_at > 0
+            ) {
+              previewExpiresAt = body.preview_expires_at;
+            }
+          } catch {
+            previewUrl = undefined;
+          }
+        }
+      } catch {
+        // Non-JSON 202 response fails open without preview link.
+      }
       core.info(`xray: report uploaded — ${XRAY_APP_URL}`);
-      return "uploaded";
+      return { status: "uploaded", previewUrl, previewExpiresAt };
     }
-    core.info(`xray: uploaded (unverified) — add id-token: write for ${XRAY_APP_URL}`);
-    return "uploaded_unverified";
+    core.info(`xray: uploaded (unverified) — add job-level id-token: write for ${XRAY_APP_URL}`);
+    return { status: "uploaded_unverified" };
   } catch (err) {
     skip(err instanceof Error ? err.message : String(err));
-    return token ? "error" : "oidc_unavailable";
+    return { status: token ? "error" : "oidc_unavailable" };
   }
+}
+
+export async function uploadXrayReportDetailed(
+  opts: UploadReportOptions,
+): Promise<UploadStatus> {
+  const result = await uploadXrayReportWithResult(opts);
+  return result.status;
 }
 
 export async function uploadXrayReport(

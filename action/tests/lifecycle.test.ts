@@ -353,13 +353,18 @@ describe("lifecycle & chaos tests", () => {
   });
 
   it("appends cloud dashboard link in step summary based on upload outcome and opt-out", async () => {
+    const previewToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const previewUrl = `https://app.warmstash.com/xray/r#${previewToken}`;
     const cases: Array<{
       name: string;
       extraEnv: Record<string, string>;
       unverifiedStatus?: number;
+      previewResponse?: { preview_url: string; preview_expires_at: number };
       expectUrls: string[];
       expectSubstr: string;
+      expectSubstrs?: string[];
       forbidSubstr: string;
+      forbidSubstrs?: string[];
     }> = [
       {
         name: "uploaded",
@@ -369,14 +374,45 @@ describe("lifecycle & chaos tests", () => {
         },
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
         expectSubstr: "Aggregated 30-day trends",
-        forbidSubstr: "permissions: { id-token: write }",
+        forbidSubstr: "permissions: { contents: read, actions: read, id-token: write }",
+      },
+      {
+        name: "uploaded_with_preview",
+        extraEnv: {
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/oidc",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
+        },
+        previewResponse: {
+          preview_url: previewUrl,
+          preview_expires_at: 1800000000,
+        },
+        expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
+        expectSubstr: "Live 7-day interactive report:",
+        expectSubstrs: [previewUrl, "2027-01-15 08:00 UTC"],
+        forbidSubstr: "Aggregated 30-day trends",
+      },
+      {
+        name: "uploaded_preview_disabled",
+        extraEnv: {
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/oidc",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
+          "INPUT_PREVIEW-LINK": "false",
+        },
+        previewResponse: {
+          preview_url: previewUrl,
+          preview_expires_at: 1800000000,
+        },
+        expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
+        expectSubstr: "Aggregated 30-day trends",
+        forbidSubstr: "Live 7-day interactive report:",
+        forbidSubstrs: [previewToken],
       },
       {
         name: "uploaded_unverified",
         extraEnv: {},
         unverifiedStatus: 202,
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray/unverified"],
-        expectSubstr: "Unlock your private 30-day dashboard",
+        expectSubstr: "Unlock 7-day live interactive previews",
         forbidSubstr: "Aggregated 30-day trends",
       },
       {
@@ -384,7 +420,7 @@ describe("lifecycle & chaos tests", () => {
         extraEnv: {},
         unverifiedStatus: 503,
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray/unverified"],
-        expectSubstr: "permissions: { id-token: write }",
+        expectSubstr: "permissions: { contents: read, actions: read, id-token: write }",
         forbidSubstr: "Aggregated 30-day trends",
       },
       {
@@ -392,14 +428,14 @@ describe("lifecycle & chaos tests", () => {
         extraEnv: { "INPUT_UPLOAD-REPORT": "false" },
         expectUrls: [],
         expectSubstr: "",
-        forbidSubstr: "Unlock your private 30-day dashboard",
+        forbidSubstr: "Unlock 7-day live interactive previews",
       },
       {
         name: "telemetry_disabled_env",
         extraEnv: { WARMSTASH_DISABLE_TELEMETRY: "true" },
         expectUrls: [],
         expectSubstr: "",
-        forbidSubstr: "Unlock your private 30-day dashboard",
+        forbidSubstr: "Unlock 7-day live interactive previews",
       },
     ];
 
@@ -427,7 +463,10 @@ describe("lifecycle & chaos tests", () => {
                 status: tc.unverifiedStatus ?? 202,
               });
             }
-            return new Response(JSON.stringify({ status: "accepted" }), { status: 202 });
+            return new Response(
+              JSON.stringify({ status: "accepted", ...tc.previewResponse }),
+              { status: 202 },
+            );
           },
         });
         assert.equal(process.exitCode, 0, tc.name);
@@ -437,14 +476,20 @@ describe("lifecycle & chaos tests", () => {
           assert.ok(summary.includes(tc.expectSubstr), `${tc.name}: expected "${tc.expectSubstr}"`);
           assert.ok(summary.includes("https://app.warmstash.com/xray"), `${tc.name}: expected link`);
         }
+        for (const extra of tc.expectSubstrs ?? []) {
+          assert.ok(summary.includes(extra), `${tc.name}: expected "${extra}"`);
+        }
         if (tc.name === "uploaded_unverified") {
           assert.ok(
-            summary.includes("permissions: { id-token: write }"),
+            summary.includes("permissions: { contents: read, actions: read, id-token: write }"),
             `${tc.name}: expected OIDC nudge`,
           );
         }
         if (tc.forbidSubstr) {
           assert.ok(!summary.includes(tc.forbidSubstr), `${tc.name}: forbid "${tc.forbidSubstr}"`);
+        }
+        for (const extra of tc.forbidSubstrs ?? []) {
+          assert.ok(!summary.includes(extra), `${tc.name}: forbid "${extra}"`);
         }
         if (tc.name === "upload_report_false" || tc.name === "telemetry_disabled_env") {
           assert.ok(
@@ -452,7 +497,7 @@ describe("lifecycle & chaos tests", () => {
             `${tc.name}: must omit uploaded nudge`,
           );
           assert.ok(
-            !summary.includes("permissions: { id-token: write }"),
+            !summary.includes("permissions: { contents: read, actions: read, id-token: write }"),
             `${tc.name}: must omit oidc nudge`,
           );
         }

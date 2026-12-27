@@ -59,6 +59,7 @@ export interface ActionConfig {
   xrayPath: string;
   binaryCdnUrl: string;
   uploadReport: boolean;
+  previewLink: boolean;
   serverUrl: string;
   oidcAudience: string;
 }
@@ -102,6 +103,7 @@ function loadSharedConfig(enabledGroups: CollectorGroup[], detectCloudMetadata: 
     xrayPath: core.getInput("xray-path"),
     binaryCdnUrl: rawCdn === undefined ? "https://releases.warmstash.com" : rawCdn.trim(),
     uploadReport: parseBool(core.getInput("upload-report"), true),
+    previewLink: parseBool(core.getInput("preview-link"), true),
     serverUrl: core.getInput("server-url") || "https://ingest.warmstash.com",
     oidcAudience: core.getInput("oidc-audience") || "warmstash.com",
   };

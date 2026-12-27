@@ -17,20 +17,46 @@ import type { PlacementHintsPayload } from "./placement";
 import {
   isTelemetryDisabled,
   mintOidcToken,
-  type UploadStatus,
-  uploadXrayReportDetailed,
+  type UploadResult,
+  uploadXrayReportWithResult,
   XRAY_APP_URL,
 } from "./upload";
 
-function appendCloudSummaryNotice(status: UploadStatus, writeSummary: boolean): void {
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function appendCloudSummaryNotice(
+  result: UploadResult,
+  writeSummary: boolean,
+  includePreviewLink: boolean,
+): void {
   if (!writeSummary) return;
-  if (status === "uploaded") {
+  if (result.status === "uploaded") {
+    if (includePreviewLink && result.previewUrl) {
+      const href = escapeHtmlAttr(result.previewUrl);
+      const expiryHint = result.previewExpiresAt
+        ? `, expires ${new Date(result.previewExpiresAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
+        : "";
+      core.appendSummary(
+        `\n> **Live 7-day interactive report:** <a href="${href}">Open 1 Hz timeline &amp; diagnostics</a> (multi-view link${expiryHint}; no sign-in required). Sign in at <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a> for 30-day trends &amp; runner lottery.\n`,
+      );
+      return;
+    }
     core.appendSummary(
       `\n<sub>Aggregated 30-day trends, runner lottery &amp; 1 Hz timelines → <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a></sub>\n`,
     );
-  } else if (status === "uploaded_unverified" || status === "oidc_unavailable") {
+  } else if (
+    result.status === "uploaded_unverified" ||
+    result.status === "oidc_unavailable"
+  ) {
     core.appendSummary(
-      `\n<sub>Unlock your private 30-day dashboard &amp; 1 Hz timelines: add <code>permissions: { id-token: write }</code> to verify this repo and open <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a>.</sub>\n`,
+      `\n<sub>Unlock 7-day live interactive previews &amp; your private 30-day dashboard: add job-level <code>permissions: { contents: read, actions: read, id-token: write }</code> to verify this repo and open <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a>.</sub>\n`,
     );
   }
 }
@@ -210,12 +236,14 @@ export async function runPost(overrides: LifecycleOverrides = {}): Promise<void>
       }
       if (config.uploadReport && files[0]) {
         tasks.push(
-          uploadXrayReportDetailed({
+          uploadXrayReportWithResult({
             reportJsonPath: files[0],
             serverUrl: config.serverUrl,
             oidcAudience: config.oidcAudience,
             fetchImpl: overrides.fetchImpl,
-          }).then((status) => appendCloudSummaryNotice(status, config.writeSummary)),
+          }).then((result) =>
+            appendCloudSummaryNotice(result, config.writeSummary, config.previewLink),
+          ),
         );
       }
       if (tasks.length > 0) await Promise.all(tasks);
@@ -341,13 +369,15 @@ export async function runPost(overrides: LifecycleOverrides = {}): Promise<void>
     }
     if (config.uploadReport) {
       postUploads.push(
-        uploadXrayReportDetailed({
+        uploadXrayReportWithResult({
           reportJsonPath: s.report_json_path,
           serverUrl: config.serverUrl,
           oidcAudience: config.oidcAudience,
           fetchImpl: overrides.fetchImpl,
           preMintedToken,
-        }).then((status) => appendCloudSummaryNotice(status, config.writeSummary)),
+        }).then((result) =>
+          appendCloudSummaryNotice(result, config.writeSummary, config.previewLink),
+        ),
       );
     }
     if (postUploads.length > 0) await Promise.all(postUploads);

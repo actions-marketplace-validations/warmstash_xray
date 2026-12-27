@@ -8,7 +8,27 @@ import {
   isTelemetryDisabled,
   uploadXrayReport,
   uploadXrayReportDetailed,
+  uploadXrayReportWithResult,
 } from "../src/upload";
+
+test("loadConfig enables previewLink by default and supports opt-out", () => {
+  const saved = process.env["INPUT_PREVIEW-LINK"];
+  try {
+    delete process.env["INPUT_PREVIEW-LINK"];
+    assert.equal(loadConfig().previewLink, true);
+
+    for (const val of ["false", "0", "no"]) {
+      process.env["INPUT_PREVIEW-LINK"] = val;
+      assert.equal(loadConfig().previewLink, false);
+    }
+  } finally {
+    if (saved === undefined) {
+      delete process.env["INPUT_PREVIEW-LINK"];
+    } else {
+      process.env["INPUT_PREVIEW-LINK"] = saved;
+    }
+  }
+});
 
 test("loadConfig enables uploadReport by default and supports opt-out", () => {
   const saved = process.env["INPUT_UPLOAD-REPORT"];
@@ -260,6 +280,95 @@ test("uploadXrayReportDetailed returns granular statuses for uploaded, uploaded_
       "uploaded",
     );
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("uploadXrayReportWithResult parses valid preview_url, fails open on bad values, ignores unverified, and never logs token", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xray-up-prev-"));
+  const file = path.join(dir, "xray-report.json");
+  fs.writeFileSync(file, JSON.stringify({ schema_version: "1.0" }), "utf8");
+  const secretToken = "deadbeef".repeat(8);
+  const validPreviewUrl = `https://app.warmstash.com/xray/r#${secretToken}`;
+  const origWrite = process.stdout.write.bind(process.stdout);
+  let capturedStdout = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    capturedStdout += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    const validRes = await uploadXrayReportWithResult({
+      reportJsonPath: file,
+      serverUrl: "https://ingest.warmstash.com",
+      oidcAudience: "warmstash.com",
+      preMintedToken: "tok",
+      env: {},
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: "accepted",
+            preview_url: validPreviewUrl,
+            preview_expires_at: 1800000000,
+          }),
+          { status: 202 },
+        ),
+    });
+    assert.deepEqual(validRes, {
+      status: "uploaded",
+      previewUrl: validPreviewUrl,
+      previewExpiresAt: 1800000000,
+    });
+    assert.equal(capturedStdout.includes(secretToken), false);
+
+    const insecureRes = await uploadXrayReportWithResult({
+      reportJsonPath: file,
+      serverUrl: "https://ingest.warmstash.com",
+      oidcAudience: "warmstash.com",
+      preMintedToken: "tok",
+      env: {},
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: "accepted",
+            preview_url: `http://evil.example/xray/r#${secretToken}`,
+            preview_expires_at: 1800000000,
+          }),
+          { status: 202 },
+        ),
+    });
+    assert.equal(insecureRes.status, "uploaded");
+    assert.equal(insecureRes.previewUrl, undefined);
+
+    const nonJsonRes = await uploadXrayReportWithResult({
+      reportJsonPath: file,
+      serverUrl: "https://ingest.warmstash.com",
+      oidcAudience: "warmstash.com",
+      preMintedToken: "tok",
+      env: {},
+      fetchImpl: async () => new Response("accepted", { status: 202 }),
+    });
+    assert.equal(nonJsonRes.status, "uploaded");
+    assert.equal(nonJsonRes.previewUrl, undefined);
+
+    const unverifiedRes = await uploadXrayReportWithResult({
+      reportJsonPath: file,
+      serverUrl: "https://ingest.warmstash.com",
+      oidcAudience: "warmstash.com",
+      env: {},
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: "accepted",
+            preview_url: validPreviewUrl,
+            preview_expires_at: 1800000000,
+          }),
+          { status: 202 },
+        ),
+    });
+    assert.equal(unverifiedRes.status, "uploaded_unverified");
+    assert.equal(unverifiedRes.previewUrl, undefined);
+  } finally {
+    process.stdout.write = origWrite;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
