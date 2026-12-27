@@ -16,6 +16,7 @@ export interface UploadArtifactOptions {
   retentionDays?: number;
   resultsUrl?: string;
   runtimeToken?: string;
+  env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxAttempts?: number;
@@ -192,8 +193,9 @@ async function fetchWithRetry(
 export async function uploadReportArtifact(
   opts: UploadArtifactOptions,
 ): Promise<UploadArtifactResult | null> {
-  const resultsUrl = (opts.resultsUrl ?? process.env["ACTIONS_RESULTS_URL"] ?? "").trim();
-  const runtimeToken = (opts.runtimeToken ?? process.env["ACTIONS_RUNTIME_TOKEN"] ?? "").trim();
+  const env = opts.env ?? process.env;
+  const resultsUrl = (opts.resultsUrl ?? env["ACTIONS_RESULTS_URL"] ?? "").trim();
+  const runtimeToken = (opts.runtimeToken ?? env["ACTIONS_RUNTIME_TOKEN"] ?? "").trim();
   if (!resultsUrl || !runtimeToken) {
     core.info("xray: artifact upload skipped (ACTIONS_RESULTS_URL or ACTIONS_RUNTIME_TOKEN unavailable)");
     return null;
@@ -214,7 +216,13 @@ export async function uploadReportArtifact(
     return null;
   }
 
-  const origin = assertHttpsUrl(resultsUrl, "ACTIONS_RESULTS_URL").origin;
+  const parsedResultsUrl = assertHttpsUrl(
+    resultsUrl,
+    "ACTIONS_RESULTS_URL",
+    env,
+    true,
+  );
+  const resultsBase = `${parsedResultsUrl.origin}${parsedResultsUrl.pathname.replace(/\/+$/, "")}`;
   const backendIds = extractBackendIds(runtimeToken);
   const zipBuf = buildZipBuffer(entries);
   const sha256 = createHash("sha256").update(zipBuf).digest("hex");
@@ -226,7 +234,7 @@ export async function uploadReportArtifact(
   const twirpPost = async <T>(method: string, body: Record<string, unknown>): Promise<T> => {
     const res = await fetchWithRetry(
       fetchImpl,
-      `${origin}/twirp/github.actions.results.api.v1.ArtifactService/${method}`,
+      `${resultsBase}/twirp/github.actions.results.api.v1.ArtifactService/${method}`,
       {
         method: "POST",
         headers: {
@@ -271,7 +279,12 @@ export async function uploadReportArtifact(
   if (!createJson.ok || !signedUploadUrl) {
     throw new Error("CreateArtifact response missing ok or signed_upload_url");
   }
-  assertHttpsUrl(signedUploadUrl, "signedUploadUrl");
+  assertHttpsUrl(
+    signedUploadUrl,
+    "signedUploadUrl",
+    env,
+    parsedResultsUrl.protocol === "http:",
+  );
   maskSasSignature(signedUploadUrl);
 
   const uploadRes = await fetchWithRetry(

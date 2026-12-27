@@ -214,4 +214,144 @@ describe("artifact v4 zero-dep uploader", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("allows Blacksmith-style private HTTP ACTIONS_RESULTS_URL with HTTPS or private HTTP signed_upload_url", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xray-art-priv-"));
+    const f = path.join(dir, "xray-report.json");
+    fs.writeFileSync(f, '{"ok":true}', "utf8");
+    try {
+      for (const tc of [
+        {
+          resultsUrl: "http://192.168.127.110:49193/",
+          signedUploadUrl:
+            "https://productionresultssa0.blob.core.windows.net/blob?sig=topsecret",
+          expectedBase: "http://192.168.127.110:49193",
+        },
+        {
+          resultsUrl: "http://192.168.127.110:49193/",
+          signedUploadUrl: "http://192.168.127.110:49193/blob?sig=topsecret",
+          expectedBase: "http://192.168.127.110:49193",
+        },
+        {
+          resultsUrl: "http://10.0.1.5:6871/proxy/",
+          signedUploadUrl: "http://10.0.1.5:6871/proxy/blob?sig=topsecret",
+          expectedBase: "http://10.0.1.5:6871/proxy",
+        },
+      ]) {
+        const requests: string[] = [];
+        const mockFetch: typeof fetch = async (input) => {
+          const url = String(input);
+          requests.push(url);
+          if (url.endsWith("/CreateArtifact")) {
+            return new Response(
+              JSON.stringify({ ok: true, signed_upload_url: tc.signedUploadUrl }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url === tc.signedUploadUrl) {
+            return new Response(null, { status: 201 });
+          }
+          if (url.endsWith("/FinalizeArtifact")) {
+            return new Response(JSON.stringify({ ok: true, artifact_id: "42" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const result = await uploadReportArtifact({
+          artifactName: "xray-blacksmith",
+          filePaths: [f],
+          resultsUrl: tc.resultsUrl,
+          runtimeToken: makeFakeJwt("Actions.Results:r:j"),
+          env: {},
+          fetchImpl: mockFetch,
+          maxAttempts: 1,
+        });
+        assert.ok(result);
+        assert.equal(result.artifactId, "42");
+        assert.deepEqual(requests, [
+          `${tc.expectedBase}/twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact`,
+          tc.signedUploadUrl,
+          `${tc.expectedBase}/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact`,
+        ]);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects public/IMDS HTTP ACTIONS_RESULTS_URL and disallowed signed_upload_url targets", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xray-art-rej-"));
+    const f = path.join(dir, "xray-report.json");
+    fs.writeFileSync(f, '{"ok":true}', "utf8");
+    try {
+      for (const badResultsUrl of [
+        "http://evil.example.com/",
+        "http://169.254.169.254/",
+      ]) {
+        let called = false;
+        const mockFetch: typeof fetch = async () => {
+          called = true;
+          return new Response("unexpected", { status: 500 });
+        };
+        await assert.rejects(
+          () =>
+            uploadReportArtifact({
+              artifactName: "xray-bad-results",
+              filePaths: [f],
+              resultsUrl: badResultsUrl,
+              runtimeToken: makeFakeJwt("Actions.Results:r:j"),
+              env: {},
+              fetchImpl: mockFetch,
+              maxAttempts: 1,
+            }),
+          /Insecure ACTIONS_RESULTS_URL/,
+        );
+        assert.equal(called, false);
+      }
+
+      for (const tc of [
+        {
+          resultsUrl: "http://192.168.127.110:49193/",
+          signedUploadUrl: "http://169.254.169.254/blob",
+        },
+        {
+          resultsUrl: "http://192.168.127.110:49193/",
+          signedUploadUrl: "http://evil.example.com/blob",
+        },
+        {
+          resultsUrl: "https://results-receiver.actions.githubusercontent.com/",
+          signedUploadUrl: "http://192.168.127.110:49193/blob",
+        },
+      ]) {
+        const mockFetch: typeof fetch = async (input) => {
+          const url = String(input);
+          if (url.endsWith("/CreateArtifact")) {
+            return new Response(
+              JSON.stringify({ ok: true, signed_upload_url: tc.signedUploadUrl }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          throw new Error(`Unexpected fetch to ${url}`);
+        };
+        await assert.rejects(
+          () =>
+            uploadReportArtifact({
+              artifactName: "xray-bad-signed",
+              filePaths: [f],
+              resultsUrl: tc.resultsUrl,
+              runtimeToken: makeFakeJwt("Actions.Results:r:j"),
+              env: {},
+              fetchImpl: mockFetch,
+              maxAttempts: 1,
+            }),
+          /Insecure signedUploadUrl/,
+        );
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

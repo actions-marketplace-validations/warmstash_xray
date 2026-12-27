@@ -12,15 +12,51 @@ import {
 export type { CollectorGroup, TelemetryLevel };
 export { presetGroups, resolveCollectorGroups };
 
+function normalizeHostname(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+}
+
+function parseIpv4Octets(h: string): [number, number] | null {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    const c = Number(v4[3]);
+    const d = Number(v4[4]);
+    if (a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+      return [a, b];
+    }
+    return null;
+  }
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (mapped && mapped[1]) {
+    const hi = Number.parseInt(mapped[1], 16);
+    return [hi >> 8, hi & 0xff];
+  }
+  return null;
+}
+
 function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+  const h = normalizeHostname(hostname);
+  if (h === "localhost" || h === "::1") return true;
+  const octets = parseIpv4Octets(h);
+  return octets !== null && octets[0] === 127;
+}
+
+function isPrivateNetworkHost(hostname: string): boolean {
+  const h = normalizeHostname(hostname);
+  if (h === "host.docker.internal") return true;
+  const octets = parseIpv4Octets(h);
+  if (!octets) return false;
+  const [a, b] = octets;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
 export function assertHttpsUrl(
   rawUrl: string,
   label: string,
   env: NodeJS.ProcessEnv = process.env,
+  allowPrivateHttp = false,
 ): URL {
   let parsed: URL;
   try {
@@ -32,6 +68,7 @@ export function assertHttpsUrl(
     parsed.protocol === "https:" ||
     (parsed.protocol === "http:" &&
       (isLoopbackHost(parsed.hostname) ||
+        (allowPrivateHttp && isPrivateNetworkHost(parsed.hostname)) ||
         env["WARMSTASH_ALLOW_INSECURE_HTTP"] === "1"))
   ) {
     return parsed;
