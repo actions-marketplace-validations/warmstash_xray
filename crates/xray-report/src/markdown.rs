@@ -140,20 +140,24 @@ pub fn render_markdown_summary(report: &XrayReport, title: Option<&str>) -> Stri
     }
     let _ = writeln!(
         out,
-        "- Single-job summary; view 30-day aggregated trends, runner lottery, and 1 Hz timelines at [app.warmstash.com/xray](https://app.warmstash.com/xray)."
+        "- Connect the read-only WarmStash GitHub App at [app.warmstash.com/xray](https://app.warmstash.com/xray) ([install App](https://github.com/apps/warmstash/installations/new)) for private 30-day trends, CPU SKU lottery spread, runner rightsizing, and interactive 1 Hz timelines."
     );
     let _ = writeln!(out, "\n</details>");
 
-    // Optional collapsible AI-agent discovery footer (included when budget allows).
+    // Optional collapsible WarmStash Cloud & AI-agent discovery footer (included when budget allows).
     let mut agent_footer = String::new();
     let _ = writeln!(agent_footer, "\n<details>");
     let _ = writeln!(
         agent_footer,
-        "<summary>Analyze this run with an AI agent (Claude Code, Codex, Antigravity, Cursor)</summary>\n"
+        "<summary>Analyze this run with WarmStash Cloud or an AI agent</summary>\n"
     );
     let _ = writeln!(
         agent_footer,
-        "- Install the local MCP server: `npx -y @warmstash/mcp install` ([setup guide](https://warmstash.com/mcp/))"
+        "- Primary dashboard: install the read-only WarmStash GitHub App at [app.warmstash.com/xray](https://app.warmstash.com/xray) ([install App](https://github.com/apps/warmstash/installations/new)) for private 30-day fleet trends, SKU lottery normalization, runner rightsizing, and Cache ROI (zero source code access)."
+    );
+    let _ = writeln!(
+        agent_footer,
+        "- Optional companion MCP server: `npx -y @warmstash/mcp install` ([setup guide](https://warmstash.com/mcp/))"
     );
     match (
         report.run_context.repository.as_deref(),

@@ -1,5 +1,5 @@
 name: 'WarmStash X-Ray'
-description: 'Fail-open GitHub Actions flight recorder and resource X-Ray report (opt-out cloud upload via OIDC or unverified fallback)'
+description: 'Fail-open GitHub Actions flight recorder and cloud X-Ray profiler (1 Hz CPU, RAM, PSI, disk & network via keyless OIDC)'
 author: 'WarmStash Team'
 branding:
   icon: 'activity'
@@ -31,9 +31,9 @@ inputs:
     required: false
     default: 'true'
   write-html:
-    description: 'Write self-contained interactive xray-report.html alongside xray-report.json.'
+    description: 'Write an optional local standalone xray-report.html file alongside xray-report.json (defaults to false; interactive 1 Hz timelines are hosted at app.warmstash.com/xray and via 7-day OIDC preview links).'
     required: false
-    default: 'true'
+    default: 'false'
   summary-title:
     description: 'Optional heading override for the rendered Markdown summary.'
     required: false
@@ -47,7 +47,7 @@ inputs:
     required: false
     default: '1000'
   artifact-name:
-    description: 'Optional GitHub Actions artifact name to upload xray-report.json, xray-summary.md, and xray-report.html in post (empty disables upload).'
+    description: 'Optional GitHub Actions artifact name to upload xray-report.json and xray-summary.md (plus xray-report.html when write-html is true) in post (empty disables upload).'
     required: false
     default: ''
   artifact-retention-days:
@@ -67,11 +67,11 @@ inputs:
     required: false
     default: 'https://releases.warmstash.com'
   upload-report:
-    description: 'Upload xray-report.json to WarmStash Cloud (enabled by default; set false or WARMSTASH_DISABLE_TELEMETRY=true to opt out). Uses keyless GitHub OIDC when id-token: write is granted (unlocks app.warmstash.com/xray), or an isolated unverified fallback (excluded from customer dashboards, 30-day retention, never sends GITHUB_TOKEN).'
+    description: 'Publish the sanitized X-Ray report to WarmStash Cloud via keyless GitHub OIDC (requires job-level permissions: id-token: write) to unlock interactive 1 Hz timelines, 7-day preview links, full step waterfalls, SKU-normalized fleet baselines, and private 30-day dashboards at app.warmstash.com/xray.'
     required: false
     default: 'true'
   preview-link:
-    description: 'Display a 7-day multi-view interactive report preview link in $GITHUB_STEP_SUMMARY when a verified OIDC upload returns one.'
+    description: 'Display a 7-day multi-view interactive 1 Hz report preview link in $GITHUB_STEP_SUMMARY when WarmStash Cloud OIDC publishing returns one.'
     required: false
     default: 'true'
   server-url:
@@ -107,7 +107,7 @@ outputs:
   report-md-path:
     description: 'Absolute path to generated xray-summary.md.'
   report-html-path:
-    description: 'Absolute path to generated self-contained xray-report.html (when write-html is true).'
+    description: 'Absolute path to generated optional local xray-report.html (when write-html is true).'
   avg-active-cores:
     description: 'Job-average active CPU cores.'
   peak-mem-used-mib:

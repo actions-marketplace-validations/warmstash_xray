@@ -15,6 +15,7 @@ import {
 } from "./lifecycle-shared";
 import type { PlacementHintsPayload } from "./placement";
 import {
+  GITHUB_APP_INSTALL_URL,
   isTelemetryDisabled,
   mintOidcToken,
   type UploadResult,
@@ -22,107 +23,61 @@ import {
   XRAY_APP_URL,
 } from "./upload";
 
-function escapeHtmlAttr(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
+const escHtml = (s: string) => s.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);
+const escMd = (s: string) => s.replace(/[\r\n`]+/g, " ").trim();
+const APP_LINKS = `read-only WarmStash GitHub App at <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a> (<a href="${GITHUB_APP_INSTALL_URL}">install App</a>)`;
+const OIDC_PERMS = "permissions: { contents: read, actions: read, id-token: write }";
 
-function appendCloudSummaryNotice(
-  result: UploadResult,
-  writeSummary: boolean,
-  includePreviewLink: boolean,
-): void {
-  if (!writeSummary) return;
-  if (result.status === "uploaded") {
-    if (includePreviewLink && result.previewUrl) {
-      const href = escapeHtmlAttr(result.previewUrl);
-      const expiryHint = result.previewExpiresAt
-        ? `, expires ${new Date(result.previewExpiresAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
-        : "";
-      core.appendSummary(
-        `\n> **Live 7-day interactive report:** <a href="${href}">Open 1 Hz timeline &amp; diagnostics</a> (multi-view link${expiryHint}; no sign-in required). Sign in at <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a> for 30-day trends &amp; runner lottery.\n`,
-      );
-      return;
+function buildCloudNotice(r: UploadResult, withPreview: boolean): string {
+  const { status: st, previewUrl: url, previewExpiresAt: expTs } = r;
+  if (st === "uploaded") {
+    if (withPreview && url) {
+      const exp = expTs ? ` (exp ${new Date(expTs * 1e3).toISOString().slice(0, 16).replace("T", " ")} UTC)` : "";
+      return `> [!TIP]\n> **Live 7-day interactive 1 Hz report:** <a href="${escHtml(url)}">Open timeline</a>${exp}. Install the ${APP_LINKS} for 30d trends.\n\n`;
     }
-    core.appendSummary(
-      `\n<sub>Aggregated 30-day trends, runner lottery &amp; 1 Hz timelines → <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a></sub>\n`,
-    );
-  } else if (
-    result.status === "uploaded_unverified" ||
-    result.status === "oidc_unavailable"
-  ) {
-    core.appendSummary(
-      `\n<sub>Unlock 7-day live interactive previews &amp; your private 30-day dashboard: add job-level <code>permissions: { contents: read, actions: read, id-token: write }</code> to verify this repo and open <a href="${XRAY_APP_URL}">app.warmstash.com/xray</a>.</sub>\n`,
-    );
+    return `> [!TIP]\n> **Report published to WarmStash Cloud:** Install the ${APP_LINKS} for 30d trends.\n\n`;
   }
+  if (st === "oidc_unavailable" || st === "disabled") {
+    const why = st === "disabled" ? "**WarmStash Cloud publishing is disabled:** offline only. Enable" : "**WarmStash Cloud analysis is inactive** (no `id-token: write`): need";
+    return `> [!IMPORTANT]\n> ${why} job-level <code>${OIDC_PERMS}</code> &amp; ${APP_LINKS}.\n\n`;
+  }
+  return "";
 }
 
-function isPidAlive(pid: number): boolean {
+function renderCompactUnconnectedSummary(
+  status: "oidc_unavailable" | "disabled",
+  title: string,
+  s: ReportSummaryJson,
+  init: ReturnType<typeof readInitOutputs>,
+): string {
+  const hw = [init && `\`${escMd(init.cpuModel)}\` (${init.cpuCores} vCPU, \`${escMd(init.kernelVersion)}\`)`, s.runner_provider !== "unknown" && s.runner_provider, s.runner_region].filter(Boolean);
+  let w = "";
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+    const arr = (JSON.parse(readFileSync(s.report_json_path, "utf8")) as { collector_meta?: { warnings?: string[] } }).collector_meta?.warnings;
+    if (Array.isArray(arr) && arr.length) w = arr.slice(0, 3).map(escMd).join("; ");
+  } catch {}
+  return `## ${escMd(title || "warmstash/xray · Job Flight Recorder")}\n\n${buildCloudNotice({ status }, false)}| Active Cores (Avg) | Peak RAM | Min \`/\` Free | Net RX/TX | Bottleneck | Findings |\n| ---: | ---: | ---: | ---: | :--- | ---: |\n| \`${s.avg_active_cores.toFixed(2)}\` | \`${s.peak_mem_used_mib} MiB\` | \`${s.min_root_avail_mib ?? "n/a"}\` | \`${s.net_rx_mib.toFixed(1)}/${s.net_tx_mib.toFixed(1)} MiB\` | \`${escMd(s.top_bottleneck)}\` | \`${s.findings_count}\` |\n${hw.length ? `\n- ${hw.join(" · ")}\n` : ""}${w ? `- Warnings: ${w}\n` : ""}`;
 }
 
-function sameProcess(pid: number, expectedStartTime: string): boolean {
-  if (process.platform !== "linux") return true;
-  const comm = readLinuxProcComm(pid);
-  if (comm !== "xray") return false;
-  if (!expectedStartTime) return true;
-  return readLinuxProcStartTime(pid) === expectedStartTime;
-}
+const isPidAlive = (pid: number) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+const sameProcess = (pid: number, start: string) =>
+  process.platform !== "linux" || (readLinuxProcComm(pid) === "xray" && (!start || readLinuxProcStartTime(pid) === start));
 
-async function stopSamplerDaemon(pid: number, expectedStartTime: string): Promise<void> {
+async function stopSamplerDaemon(pid: number, start: string): Promise<void> {
   if (!Number.isFinite(pid) || pid <= 0 || !isPidAlive(pid)) return;
-  if (!sameProcess(pid, expectedStartTime)) {
-    core.info(`xray: refusing to signal PID ${pid} (identity mismatch)`);
-    return;
-  }
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return;
-  }
+  if (!sameProcess(pid, start)) return core.info(`xray: skip PID ${pid} (mismatch)`);
+  try { process.kill(pid, "SIGTERM"); } catch { return; }
   const deadline = Date.now() + 3000;
-  while (Date.now() < deadline && isPidAlive(pid)) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  if (isPidAlive(pid) && sameProcess(pid, expectedStartTime)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already exited.
-    }
-  }
+  while (Date.now() < deadline && isPidAlive(pid)) await new Promise((r) => setTimeout(r, 10));
+  if (isPidAlive(pid) && sameProcess(pid, start)) try { process.kill(pid, "SIGKILL"); } catch {}
 }
 
-function execFileAsync(
-  file: string,
-  args: string[],
-  opts: { timeout: number; env: Record<string, string> },
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      file,
-      args,
-      {
-        timeout: opts.timeout,
-        env: opts.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      } as unknown as Parameters<typeof execFile>[2],
-      (err) => {
-        if (err) reject(err);
-        else resolve();
-      },
-    );
-  });
-}
+const execFileAsync = (file: string, args: string[], opts: { timeout: number; env: Record<string, string> }) =>
+  new Promise<void>((res, rej) =>
+    execFile(file, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] } as unknown as Parameters<typeof execFile>[2], (e) => (e ? rej(e) : res())),
+  );
 
 function readPlacementHints(filePath: string): PlacementHintsPayload | null {
   try {
@@ -166,12 +121,10 @@ async function maybeUploadArtifact(
     });
     if (uploaded) {
       core.setOutput("artifact-id", uploaded.artifactId);
-      core.info(
-        `xray: uploaded artifact "${config.artifactName}" (id=${uploaded.artifactId}, ${uploaded.fileCount} file(s), ${uploaded.sizeBytes} B)`,
-      );
+      core.info(`xray: artifact "${config.artifactName}" (${uploaded.artifactId}, ${uploaded.fileCount}f, ${uploaded.sizeBytes}B)`);
     }
   } catch (err) {
-    core.info(`xray: artifact upload failed open (${String(err)})`);
+    core.info(`xray: artifact failed (${String(err)})`);
   }
 }
 
@@ -224,29 +177,23 @@ export async function runPost(overrides: LifecycleOverrides = {}): Promise<void>
     if (!stateDir) return;
     const hintsPath = join(stateDir, "placement-hints.json");
 
+    const publish = (p: string, pre?: string | null): Promise<UploadResult> =>
+      config.uploadReport
+        ? uploadXrayReportWithResult({ reportJsonPath: p, serverUrl: config.serverUrl, oidcAudience: config.oidcAudience, fetchImpl: overrides.fetchImpl, preMintedToken: pre })
+        : Promise.resolve({ status: "disabled" });
+
     if (core.getState("xray_mode") === "fallback") {
       const apiSteps = await maybeFetchSteps(hintsPath, config, overrides);
       const files = runFallbackPost(stateDir, config, {
         apiSteps,
         placementHints: existsSync(hintsPath) ? readPlacementHints(hintsPath) : null,
       });
-      const tasks: Array<Promise<unknown>> = [];
-      if (config.artifactName && files.length > 0) {
-        tasks.push(maybeUploadArtifact(config, files, overrides.fetchImpl));
+      const up = files[0] ? publish(files[0]) : Promise.resolve<UploadResult>({ status: "disabled" });
+      await Promise.all([config.artifactName && files.length ? maybeUploadArtifact(config, files, overrides.fetchImpl) : 0, up]);
+      if (config.writeSummary) {
+        const notice = buildCloudNotice(await up, config.previewLink);
+        if (notice) core.appendSummary(`\n${notice}`);
       }
-      if (config.uploadReport && files[0]) {
-        tasks.push(
-          uploadXrayReportWithResult({
-            reportJsonPath: files[0],
-            serverUrl: config.serverUrl,
-            oidcAudience: config.oidcAudience,
-            fetchImpl: overrides.fetchImpl,
-          }).then((result) =>
-            appendCloudSummaryNotice(result, config.writeSummary, config.previewLink),
-          ),
-        );
-      }
-      if (tasks.length > 0) await Promise.all(tasks);
       return;
     }
 
@@ -324,19 +271,7 @@ export async function runPost(overrides: LifecycleOverrides = {}): Promise<void>
     if (existsSync(hintsPath)) reportArgs.push("--placement-json", hintsPath);
     if (config.summaryTitle) reportArgs.push("--summary-title", config.summaryTitle);
 
-    const s = JSON.parse(
-      execFileSync(xrayBin, reportArgs, {
-        timeout: 2500,
-        env: toolEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim(),
-    ) as ReportSummaryJson;
-
-    if (config.writeSummary && existsSync(s.report_md_path)) {
-      core.appendSummary(readFileSync(s.report_md_path, "utf8"));
-    }
-
+    const s = JSON.parse(execFileSync(xrayBin, reportArgs, { timeout: 2500, env: toolEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()) as ReportSummaryJson;
     const init = readInitOutputs(stateDir);
     if (init) emitHardwareOutputs(init);
     setOutputs([
@@ -357,30 +292,17 @@ export async function runPost(overrides: LifecycleOverrides = {}): Promise<void>
       ["instance-type", s.instance_type],
       ["queue-wait-ms", s.queue_wait_ms],
     ]);
-    core.info(
-      `xray: avg ${s.avg_active_cores} cores, peak ${s.peak_mem_used_mib} MiB RAM, ${s.findings_count} finding(s), top=${s.top_bottleneck}`,
-    );
+    core.info(`xray: ${s.avg_active_cores}c ${s.peak_mem_used_mib}MiB ${s.findings_count}f ${s.top_bottleneck}`);
 
-    const postUploads: Array<Promise<unknown>> = [];
-    if (config.artifactName) {
-      const files = [s.report_json_path, s.report_md_path];
-      if (s.report_html_path) files.push(s.report_html_path);
-      postUploads.push(maybeUploadArtifact(config, files, overrides.fetchImpl));
+    const up = publish(s.report_json_path, preMintedToken);
+    await Promise.all([config.artifactName && maybeUploadArtifact(config, [s.report_json_path, s.report_md_path, ...(s.report_html_path ? [s.report_html_path] : [])], overrides.fetchImpl), up]);
+    if (config.writeSummary) {
+      const ur = await up;
+      const body = ur.status === "oidc_unavailable" || ur.status === "disabled"
+        ? renderCompactUnconnectedSummary(ur.status, config.summaryTitle, s, init)
+        : existsSync(s.report_md_path) ? `${buildCloudNotice(ur, config.previewLink)}${readFileSync(s.report_md_path, "utf8")}` : "";
+      if (body) core.appendSummary(body);
     }
-    if (config.uploadReport) {
-      postUploads.push(
-        uploadXrayReportWithResult({
-          reportJsonPath: s.report_json_path,
-          serverUrl: config.serverUrl,
-          oidcAudience: config.oidcAudience,
-          fetchImpl: overrides.fetchImpl,
-          preMintedToken,
-        }).then((result) =>
-          appendCloudSummaryNotice(result, config.writeSummary, config.previewLink),
-        ),
-      );
-    }
-    if (postUploads.length > 0) await Promise.all(postUploads);
   } catch (err) {
     core.info(`xray: post failed open (${String(err)})`);
   }

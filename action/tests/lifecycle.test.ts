@@ -121,13 +121,16 @@ describe("lifecycle & chaos tests", () => {
     assert.equal(filtered["ARBITRARY_SECRET"], undefined);
   });
 
-  it("runs full Linux happy path with real xray binary", async () => {
+  it("runs full Linux happy path with real xray binary and OIDC upload", async () => {
     if (!fs.existsSync(REAL_BIN)) {
       throw new Error(`Expected compiled binary at ${REAL_BIN}`);
     }
     const tmp = makeTempDir("xray-lc-happy-");
     const restore = resetEnv(tmp, {
       "INPUT_XRAY-PATH": REAL_BIN,
+      "INPUT_SERVER-URL": "https://ingest.warmstash.com",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/oidc",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
       GITHUB_JOB: "warmstash",
       GITHUB_RUN_ID: "123456",
       GITHUB_RUN_ATTEMPT: "1",
@@ -136,7 +139,15 @@ describe("lifecycle & chaos tests", () => {
       await runPre({ platform: "linux", arch: process.arch });
       runMain();
       await new Promise((r) => setTimeout(r, 900));
-      await runPost();
+      await runPost({
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.startsWith("https://token.example/oidc")) {
+            return new Response(JSON.stringify({ value: "signed-jwt" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ status: "accepted" }), { status: 202 });
+        },
+      });
 
       assert.equal(process.exitCode, 0);
       const stateDir = process.env["STATE_xray_state_dir"] ?? "";
@@ -150,13 +161,9 @@ describe("lifecycle & chaos tests", () => {
       assert.ok(outputs["kernel-version"]);
       assert.ok(outputs["report-json-path"]);
       assert.ok(outputs["report-md-path"]);
-      assert.ok(outputs["report-html-path"]);
+      assert.equal(outputs["report-html-path"], undefined);
       assert.ok(outputs["runner-provider"]);
       assert.ok(process.env["XRAY_MARKER_FILE"]?.endsWith("markers.jsonl"));
-
-      const html = fs.readFileSync(outputs["report-html-path"] ?? "", "utf8");
-      assert.ok(html.includes("<script id=\"xray-data\" type=\"application/json\">"));
-      assert.ok(!html.includes("https://"));
 
       const report = JSON.parse(
         fs.readFileSync(outputs["report-json-path"] ?? "", "utf8"),
@@ -179,8 +186,42 @@ describe("lifecycle & chaos tests", () => {
         process.env["GITHUB_STEP_SUMMARY"] ?? "",
         "utf8",
       );
+      assert.ok(summary.includes("> [!TIP]"));
       assert.ok(summary.includes("## warmstash/xray · Job Flight Recorder"));
       assert.ok(summary.includes("Stage Footprint & Amdahl Breakdown"));
+    } finally {
+      restore();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("emits self-contained xray-report.html when write-html is explicitly true", async () => {
+    const tmp = makeTempDir("xray-lc-html-");
+    const restore = resetEnv(tmp, {
+      "INPUT_XRAY-PATH": REAL_BIN,
+      "INPUT_WRITE-HTML": "true",
+      "INPUT_SERVER-URL": "https://ingest.warmstash.com",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/oidc",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
+    });
+    try {
+      await runPre({ platform: "linux", arch: process.arch });
+      runMain();
+      await new Promise((r) => setTimeout(r, 400));
+      await runPost({
+        fetchImpl: async (input) => {
+          if (String(input).startsWith("https://token.example/oidc")) {
+            return new Response(JSON.stringify({ value: "signed-jwt" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ status: "accepted" }), { status: 202 });
+        },
+      });
+      assert.equal(process.exitCode, 0);
+      const outputs = parseOutputs(process.env["GITHUB_OUTPUT"] ?? "");
+      assert.ok(outputs["report-html-path"]);
+      const html = fs.readFileSync(outputs["report-html-path"] ?? "", "utf8");
+      assert.ok(html.includes('<script id="xray-data" type="application/json">'));
+      assert.ok(!html.includes("https://"));
     } finally {
       restore();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -352,19 +393,17 @@ describe("lifecycle & chaos tests", () => {
     }
   });
 
-  it("appends cloud dashboard link in step summary based on upload outcome and opt-out", async () => {
+  it("renders full or compact summary based on upload outcome and opt-out", async () => {
     const previewToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const previewUrl = `https://app.warmstash.com/xray/r#${previewToken}`;
     const cases: Array<{
       name: string;
       extraEnv: Record<string, string>;
-      unverifiedStatus?: number;
+      ingestStatus?: number;
       previewResponse?: { preview_url: string; preview_expires_at: number };
       expectUrls: string[];
-      expectSubstr: string;
-      expectSubstrs?: string[];
-      forbidSubstr: string;
-      forbidSubstrs?: string[];
+      expectSubstrs: string[];
+      forbidSubstrs: string[];
     }> = [
       {
         name: "uploaded",
@@ -373,8 +412,14 @@ describe("lifecycle & chaos tests", () => {
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
         },
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
-        expectSubstr: "Aggregated 30-day trends",
-        forbidSubstr: "permissions: { contents: read, actions: read, id-token: write }",
+        expectSubstrs: [
+          "> [!TIP]",
+          "Report published to WarmStash Cloud:",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "Stage Footprint & Amdahl Breakdown",
+        ],
+        forbidSubstrs: ["permissions: { contents: read, actions: read, id-token: write }"],
       },
       {
         name: "uploaded_with_preview",
@@ -387,9 +432,16 @@ describe("lifecycle & chaos tests", () => {
           preview_expires_at: 1800000000,
         },
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
-        expectSubstr: "Live 7-day interactive report:",
-        expectSubstrs: [previewUrl, "2027-01-15 08:00 UTC"],
-        forbidSubstr: "Aggregated 30-day trends",
+        expectSubstrs: [
+          "> [!TIP]",
+          "Live 7-day interactive 1 Hz report:",
+          previewUrl,
+          "2027-01-15 08:00 UTC",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "Stage Footprint & Amdahl Breakdown",
+        ],
+        forbidSubstrs: ["Report published to WarmStash Cloud:"],
       },
       {
         name: "uploaded_preview_disabled",
@@ -403,39 +455,65 @@ describe("lifecycle & chaos tests", () => {
           preview_expires_at: 1800000000,
         },
         expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
-        expectSubstr: "Aggregated 30-day trends",
-        forbidSubstr: "Live 7-day interactive report:",
-        forbidSubstrs: [previewToken],
-      },
-      {
-        name: "uploaded_unverified",
-        extraEnv: {},
-        unverifiedStatus: 202,
-        expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray/unverified"],
-        expectSubstr: "Unlock 7-day live interactive previews",
-        forbidSubstr: "Aggregated 30-day trends",
+        expectSubstrs: [
+          "> [!TIP]",
+          "Report published to WarmStash Cloud:",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "Stage Footprint & Amdahl Breakdown",
+        ],
+        forbidSubstrs: ["Live 7-day interactive 1 Hz report:", previewToken],
       },
       {
         name: "oidc_unavailable",
         extraEnv: {},
-        unverifiedStatus: 503,
-        expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray/unverified"],
-        expectSubstr: "permissions: { contents: read, actions: read, id-token: write }",
-        forbidSubstr: "Aggregated 30-day trends",
+        expectUrls: [],
+        expectSubstrs: [
+          "> [!IMPORTANT]",
+          "WarmStash Cloud analysis is inactive",
+          "permissions: { contents: read, actions: read, id-token: write }",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "| Active Cores (Avg) |",
+        ],
+        forbidSubstrs: ["Stage Footprint & Amdahl Breakdown", "> [!TIP]"],
       },
       {
         name: "upload_report_false",
         extraEnv: { "INPUT_UPLOAD-REPORT": "false" },
         expectUrls: [],
-        expectSubstr: "",
-        forbidSubstr: "Unlock 7-day live interactive previews",
+        expectSubstrs: [
+          "> [!IMPORTANT]",
+          "WarmStash Cloud publishing is disabled",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "| Active Cores (Avg) |",
+        ],
+        forbidSubstrs: ["Stage Footprint & Amdahl Breakdown", "> [!TIP]"],
       },
       {
         name: "telemetry_disabled_env",
         extraEnv: { WARMSTASH_DISABLE_TELEMETRY: "true" },
         expectUrls: [],
-        expectSubstr: "",
-        forbidSubstr: "Unlock 7-day live interactive previews",
+        expectSubstrs: [
+          "> [!IMPORTANT]",
+          "WarmStash Cloud publishing is disabled",
+          "https://app.warmstash.com/xray",
+          "https://github.com/apps/warmstash/installations/new",
+          "| Active Cores (Avg) |",
+        ],
+        forbidSubstrs: ["Stage Footprint & Amdahl Breakdown", "> [!TIP]"],
+      },
+      {
+        name: "http_error",
+        extraEnv: {
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/oidc",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok",
+        },
+        ingestStatus: 503,
+        expectUrls: ["https://ingest.warmstash.com/v1/ingest/xray"],
+        expectSubstrs: ["Stage Footprint & Amdahl Breakdown"],
+        forbidSubstrs: ["> [!IMPORTANT]", "> [!TIP]"],
       },
     ];
 
@@ -458,10 +536,8 @@ describe("lifecycle & chaos tests", () => {
               return new Response(JSON.stringify({ value: "signed-jwt" }), { status: 200 });
             }
             ingestUrls.push(url);
-            if (url.endsWith("/v1/ingest/xray/unverified")) {
-              return new Response(JSON.stringify({ status: "unverified" }), {
-                status: tc.unverifiedStatus ?? 202,
-              });
+            if (tc.ingestStatus && tc.ingestStatus >= 400) {
+              return new Response("err", { status: tc.ingestStatus });
             }
             return new Response(
               JSON.stringify({ status: "accepted", ...tc.previewResponse }),
@@ -472,34 +548,11 @@ describe("lifecycle & chaos tests", () => {
         assert.equal(process.exitCode, 0, tc.name);
         assert.deepEqual(ingestUrls, tc.expectUrls, tc.name);
         const summary = fs.readFileSync(process.env["GITHUB_STEP_SUMMARY"] ?? "", "utf8");
-        if (tc.expectSubstr) {
-          assert.ok(summary.includes(tc.expectSubstr), `${tc.name}: expected "${tc.expectSubstr}"`);
-          assert.ok(summary.includes("https://app.warmstash.com/xray"), `${tc.name}: expected link`);
+        for (const expected of tc.expectSubstrs) {
+          assert.ok(summary.includes(expected), `${tc.name}: expected "${expected}"`);
         }
-        for (const extra of tc.expectSubstrs ?? []) {
-          assert.ok(summary.includes(extra), `${tc.name}: expected "${extra}"`);
-        }
-        if (tc.name === "uploaded_unverified") {
-          assert.ok(
-            summary.includes("permissions: { contents: read, actions: read, id-token: write }"),
-            `${tc.name}: expected OIDC nudge`,
-          );
-        }
-        if (tc.forbidSubstr) {
-          assert.ok(!summary.includes(tc.forbidSubstr), `${tc.name}: forbid "${tc.forbidSubstr}"`);
-        }
-        for (const extra of tc.forbidSubstrs ?? []) {
-          assert.ok(!summary.includes(extra), `${tc.name}: forbid "${extra}"`);
-        }
-        if (tc.name === "upload_report_false" || tc.name === "telemetry_disabled_env") {
-          assert.ok(
-            !summary.includes("Aggregated 30-day trends"),
-            `${tc.name}: must omit uploaded nudge`,
-          );
-          assert.ok(
-            !summary.includes("permissions: { contents: read, actions: read, id-token: write }"),
-            `${tc.name}: must omit oidc nudge`,
-          );
+        for (const forbidden of tc.forbidSubstrs) {
+          assert.ok(!summary.includes(forbidden), `${tc.name}: forbid "${forbidden}"`);
         }
       } finally {
         restore();

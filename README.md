@@ -19,23 +19,38 @@ WarmStash X-Ray is a fail-open Linux flight recorder (`<0.5%` CPU, `<10 MiB` RSS
 
 <sub>Illustrative sample of the report generated automatically with zero configuration. See <a href="https://warmstash.com">warmstash.com</a> for full documentation and benchmarks.</sub>
 
-## Quickstart (1 line, zero secrets)
+## Quickstart (2-Step Setup, zero secrets)
+
+### Step 1: Add `warmstash/xray@v1` with job-level OIDC permissions
+
+Place `warmstash/xray@v1` as the first step of each profiled job with job-level `permissions: { contents: read, actions: read, id-token: write }` (do not add top-level `permissions:` or sibling jobs may lose scopes):
 
 ```yaml
-permissions:
-  contents: read
-  id-token: write
-
 jobs:
   ci:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     steps:
       - uses: warmstash/xray@v1
       - uses: actions/checkout@v4
       # ... rest of job ...
 ```
 
-On Linux (`x64`/`arm64`), `pre` starts the lightweight sampler before your steps run, `main` exports early hardware outputs for downstream gating, and `post` (`post-if: always()`) renders your summary even when a job fails. On macOS and Windows runners, it gracefully emits a basic hardware/duration fallback card and exits `0`.
+- `id-token: write` grants zero write access to repository code, pull requests, packages, or secrets; it lets the runner mint a short-lived signed OIDC token so WarmStash Cloud can verify repo identity and unlock interactive 1 Hz timelines, 7-day live preview links, full step waterfalls, Amdahl `0.0s` ceilings, and 30-day trends.
+- `actions: read` lets `fetch-step-names: true` overlay exact YAML step names (read-only metadata).
+- Without `id-token: write`, X-Ray skips cloud publishing and renders only a compact offline hardware and KPI snapshot.
+
+### Step 2: Install the read-only WarmStash GitHub App
+
+Open **[app.warmstash.com/xray](https://app.warmstash.com/xray)** (or install directly at **[github.com/apps/warmstash/installations/new](https://github.com/apps/warmstash/installations/new)**) on your organization or personal account.
+
+- **Metadata-only read access:** zero source code, zero repository contents, zero CI secrets, and zero write access.
+- **What it unlocks:** private 30-day trends, CPU SKU lottery normalization, OOM-gated runner rightsizing, interactive 1 Hz timelines, and 1-click access to the `warmstash/cache@v1` waitlist.
+
+On Linux (`x64`/`arm64`), `pre` starts the lightweight sampler before your steps run, `main` exports early hardware outputs for downstream gating, and `post` (`post-if: always()`) publishes the report and renders your summary even when a job fails. On macOS and Windows runners, it gracefully emits a basic hardware/duration fallback card and exits `0`.
 
 ## Why Teams Add X-Ray
 
@@ -104,37 +119,25 @@ NET   █▇▆▅▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (peak 82
 
 </details>
 
-### Three Outputs From Every Job
+### Primary Surfaces From Every Job
 
-| Output | Best For | How to Access |
+| Surface | Best For | How to Access |
 | :--- | :--- | :--- |
-| **`$GITHUB_STEP_SUMMARY`** | Instant visual triage directly in the GitHub Actions UI | Enabled by default (`write-summary: true`) |
-| **`xray-report.html`** | Zero-CDN interactive hover timeline, waterfall & tool rollups | Enabled by default (`write-html: true`, `report-html-path`, or `artifact-name`) |
-| **`xray-report.json`** | CI diffing (`xray diff`), custom automation & AI agent analysis | Always emitted (`report-json-path`, `artifact-name`, or `report-path`) |
+| **WarmStash Cloud (`app.warmstash.com/xray`)** | Interactive 1 Hz timelines, 7-day live previews, 30-day trends, CPU SKU lottery spread, runner rightsizing & Cache ROI | Enabled by default with job-level `id-token: write` + read-only [GitHub App](https://github.com/apps/warmstash/installations/new) |
+| **`$GITHUB_STEP_SUMMARY`** | Instant visual triage directly in the GitHub Actions UI (compact hardware/KPI stub when cloud publishing is inactive) | Enabled by default (`write-summary: true`) |
+| **`xray-report.json`** | CI diffing (`xray diff`), custom automation & companion `@warmstash/mcp` queries | Always emitted (`report-json-path`, `artifact-name`, or `report-path`; optional local HTML via `write-html: true`, default `false`) |
 
 ## Common Workflows & Recipes
 
-### Save Interactive HTML + JSON Artifact
+### Save Optional JSON Artifact or Local HTML
 
-Upload `xray-report.json`, `xray-summary.md`, and `xray-report.html` straight from `post` with zero extra steps:
+Upload `xray-report.json` and `xray-summary.md` straight from `post` (add `write-html: true` only if you also need a local standalone `xray-report.html`):
 
 ```yaml
 - uses: warmstash/xray@v1
   with:
-    artifact-name: xray-report-${{ matrix.os }}
+    artifact-name: xray-report-${{ github.job }}-${{ matrix.os }}
     artifact-retention-days: 7
-```
-
-### Local-Only Mode & Privacy Presets
-
-Disable cloud upload and tune collection depth with `telemetry-level` (`minimal`, `lite`, `standard`, or `deep`) or fine-grained `collect` deltas:
-
-```yaml
-- uses: warmstash/xray@v1
-  with:
-    upload-report: false           # or set WARMSTASH_DISABLE_TELEMETRY=true
-    telemetry-level: lite          # minimal | lite | standard (default) | deep
-    collect: +tools,-workspace     # optional delta or explicit group list
 ```
 
 ### Sub-Stage Markers, Annotations & SKU-Normalized Diffs
@@ -147,9 +150,9 @@ xray annotate shard=2 cache_hit=true
 xray diff base/xray-report.json head/xray-report.json
 ```
 
-### Analyze Reports With AI Agents (`@warmstash/mcp`)
+### Companion AI Agent Queries (`@warmstash/mcp`)
 
-Inspect uploaded `xray-report.json` / `.zip` artifacts in Antigravity, Claude Code, OpenAI Codex, Cursor, VS Code, Gemini CLI, Windsurf, or Claude Desktop using the local MCP server:
+Alongside your [app.warmstash.com/xray](https://app.warmstash.com/xray) dashboard, you can query `xray-report.json` / `.zip` artifacts in Antigravity, Claude Code, OpenAI Codex, Cursor, VS Code, Gemini CLI, Windsurf, or Claude Desktop using the companion MCP server:
 
 ```bash
 npx -y @warmstash/mcp install
@@ -163,8 +166,8 @@ See [warmstash.com/mcp](https://warmstash.com/mcp/) for per-agent setup instruct
 | :--- | :--- |
 | **Low overhead** | `<0.5%` CPU and `<10 MiB` RSS during sampling, plus `<100 ms` bounded workspace forensics. |
 | **Fail-open always** | Runs `post-if: always()` and exits `0` on collector/API errors. macOS and Windows emit a graceful fallback card. |
-| **Allowlist-only redaction** | Child process arguments pass a strict allowlist redactor; secrets, env vars, and source files are never collected. |
-| **Cloud upload (opt-out)** | `upload-report` defaults to `true`. With `permissions: { id-token: write }`, reports upload via keyless GitHub OIDC (`/v1/ingest/xray`, 90-day retention) and unlock private 30-day trends, runner lottery spread, and 1 Hz timelines at [app.warmstash.com/xray](https://app.warmstash.com/xray). Without `id-token: write`, an unverified fallback posts the sanitized report to `/v1/ingest/xray/unverified` (30-day retention, isolated from customer dashboards to prevent spoofing, never sends `GITHUB_TOKEN`). Set `upload-report: false` or `WARMSTASH_DISABLE_TELEMETRY=true` to opt out completely. |
+| **Allowlist-only redaction** | Child process arguments pass a strict allowlist redactor; secrets, env vars, build logs, and source files are never collected. |
+| **Keyless OIDC cloud publishing** | Publishes sanitized profiles exclusively via verified keyless GitHub OIDC (`permissions: { contents: read, actions: read, id-token: write }` → `/v1/ingest/xray`, 90-day retention) with no unverified fallback and no static API keys. Connect the read-only [WarmStash GitHub App](https://github.com/apps/warmstash/installations/new) at [app.warmstash.com/xray](https://app.warmstash.com/xray) (zero source code access) to view private 30-day trends, runner lottery spread, rightsizing, and 1 Hz timelines. Missing `id-token: write` skips publishing and shows only a compact offline hardware/KPI snapshot. See [warmstash.com/privacy](https://warmstash.com/privacy/) for full retention and compliance disclosures. |
 
 ## Key Inputs
 
@@ -173,14 +176,15 @@ See [warmstash.com/mcp](https://warmstash.com/mcp/) for per-agent setup instruct
 | `telemetry-level` | `standard` | Preset depth: `minimal` (system only), `lite` (+placement/github), `standard` (+processes/network/workspace), or `deep` (+build-tool traces) |
 | `collect` | `""` | Delta tokens (`+tools,-workspace`) or explicit comma-separated collector groups |
 | `write-summary` | `true` | Append Markdown report to `$GITHUB_STEP_SUMMARY` |
-| `write-html` | `true` | Generate self-contained zero-CDN `xray-report.html` |
-| `artifact-name` | `""` | Upload `xray-report.json`, `xray-summary.md`, and `xray-report.html` directly from `post` |
+| `write-html` | `false` | Optional local standalone zero-CDN `xray-report.html` (interactive 1 Hz timelines are hosted at `app.warmstash.com/xray` and via 7-day OIDC previews) |
+| `artifact-name` | `""` | Upload `xray-report.json` and `xray-summary.md` (plus `xray-report.html` if `write-html: true`) directly from `post` |
 | `artifact-retention-days` | `0` | Retention days for uploaded artifact (`0` uses repository default) |
 | `report-path` | `""` | Directory or file prefix to copy generated report files for `actions/upload-artifact` |
 | `sample-interval-ms` | `1000` | `/proc` sampling interval in milliseconds (clamped `250..=5000`) |
 | `fetch-step-names` | `true` | Overlay exact YAML step names via one read-only Jobs API call (`3s` timeout, fail-open) |
 | `detect-cloud-metadata` | `true` | At most one `150ms` DMI-targeted IMDS lookup for instance/region/zone (never credentials) |
-| `upload-report` | `true` | Upload `xray-report.json` to WarmStash Cloud via keyless OIDC (or isolated unverified fallback when `id-token: write` is absent; opt out with `false`) |
+| `upload-report` | `true` | Publish sanitized profile via keyless GitHub OIDC (`id-token: write` required) to unlock interactive 1 Hz timelines, 7-day previews, full step waterfalls, and `app.warmstash.com/xray` |
+| `preview-link` | `true` | Show 7-day live interactive preview link in `$GITHUB_STEP_SUMMARY` when OIDC publishing succeeds |
 
 See [`action.yml`](action.yml) for the complete input reference (`summary-title`, `github-token`, `xray-version`, `xray-path`, `binary-cdn-url`, `server-url`, `oidc-audience`).
 

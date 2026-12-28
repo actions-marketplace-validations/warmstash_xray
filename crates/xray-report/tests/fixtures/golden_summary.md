@@ -163,14 +163,15 @@ NET   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁�
 <summary>Collector Self-Overhead & Scope Note</summary>
 
 - `xray v0.1.0` · `100` samples collected (`0` dropped) · Sampler CPU: `85 ms` (`0.09%` of 1 core) · Peak RSS: `2.1 MiB` · Forensics: `12 ms`
-- Single-job summary; view 30-day aggregated trends, runner lottery, and 1 Hz timelines at [app.warmstash.com/xray](https://app.warmstash.com/xray).
+- Connect the read-only WarmStash GitHub App at [app.warmstash.com/xray](https://app.warmstash.com/xray) ([install App](https://github.com/apps/warmstash/installations/new)) for private 30-day trends, CPU SKU lottery spread, runner rightsizing, and interactive 1 Hz timelines.
 
 </details>
 
 <details>
-<summary>Analyze this run with an AI agent (Claude Code, Codex, Antigravity, Cursor)</summary>
+<summary>Analyze this run with WarmStash Cloud or an AI agent</summary>
 
-- Install the local MCP server: `npx -y @warmstash/mcp install` ([setup guide](https://warmstash.com/mcp/))
+- Primary dashboard: install the read-only WarmStash GitHub App at [app.warmstash.com/xray](https://app.warmstash.com/xray) ([install App](https://github.com/apps/warmstash/installations/new)) for private 30-day fleet trends, SKU lottery normalization, runner rightsizing, and Cache ROI (zero source code access).
+- Optional companion MCP server: `npx -y @warmstash/mcp install` ([setup guide](https://warmstash.com/mcp/))
 - Prompt hint: _"Call `load_xray_reports` on `xray-report.json`, then run `generate_optimization_playbook`."_
 
 </details>

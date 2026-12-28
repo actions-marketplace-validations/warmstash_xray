@@ -130,7 +130,7 @@ function loadSharedConfig(enabledGroups: CollectorGroup[], detectCloudMetadata: 
     enabledGroups,
     detectCloudMetadata,
     writeSummary: parseBool(core.getInput("write-summary"), true),
-    writeHtml: parseBool(core.getInput("write-html"), true),
+    writeHtml: parseBool(core.getInput("write-html"), false),
     summaryTitle: core.getInput("summary-title"),
     reportPath: core.getInput("report-path"),
     sampleIntervalMs: parseIntClamped(core.getInput("sample-interval-ms"), 1000, 250, 5000),
