@@ -11,7 +11,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   fetch-step-names:
-    description: 'When true and github-token is non-empty, fetch exact step names/numbers in post (3s timeout, fail-open).'
+    description: 'When true, the github collector group is enabled (default in lite/standard/deep), and github-token is non-empty, fetch exact step names/numbers in post (3s timeout, fail-open). Requires actions: read when an explicit permissions: block is declared.'
     required: false
     default: 'true'
   telemetry-level:
@@ -19,7 +19,7 @@ inputs:
     required: false
     default: 'standard'
   collect:
-    description: 'Optional collector groups override: delta tokens (+tools,-workspace) applied onto telemetry-level, or explicit comma-separated group list (system,placement,github,processes,network,workspace,tools).'
+    description: 'Optional collector groups override: delta tokens (+tools,-workspace) modify telemetry-level, whereas an explicit comma-separated list (e.g. system,network) REPLACES the preset entirely. Dropping both github and processes collapses per-step waterfalls, Amdahl stage buckets, and Cache ROI into a single "Job execution" step. Leave unset for default telemetry-level: standard, or use telemetry-level: lite / collect: -processes,-workspace (keeping github + actions: read) if specific sensors must be omitted.'
     required: false
     default: ''
   detect-cloud-metadata:

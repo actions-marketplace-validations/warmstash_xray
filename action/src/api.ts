@@ -125,7 +125,11 @@ export async function fetchJobStepsWithMeta(
     });
     const rttMs = Math.max(0, Date.now() - startedAt);
     if (!resp.ok) {
-      core.info(`xray: skipping step-name overlay (Jobs API HTTP ${resp.status})`);
+      core.info(
+        resp.status === 403
+          ? `xray: skipping step-name overlay (Jobs API HTTP 403; add "actions: read" to job permissions: to enable exact YAML step names)`
+          : `xray: skipping step-name overlay (Jobs API HTTP ${resp.status})`,
+      );
       return null;
     }
     const payload = (await resp.json()) as { jobs?: RawJob[] };

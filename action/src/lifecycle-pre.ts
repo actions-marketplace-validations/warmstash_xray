@@ -46,6 +46,15 @@ function writePlacementHints(
 export async function runPre(overrides: LifecycleOverrides = {}): Promise<void> {
   try {
     const config = loadConfig();
+    if (
+      config.collect.trim() &&
+      !config.enabledGroups.includes("github") &&
+      !config.enabledGroups.includes("processes")
+    ) {
+      core.info(
+        `xray: collect="${config.collect.trim()}" disables both "github" and "processes"; per-step waterfalls and Amdahl stage buckets will collapse into a single "Job execution" step (include "github" with "actions: read" or use telemetry-level: lite / standard to keep step breakdown)`,
+      );
+    }
     const stateDir = resolveStateDir();
     const platform = overrides.platform ?? process.platform;
     const arch = overrides.arch ?? process.arch;

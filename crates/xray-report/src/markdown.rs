@@ -7,8 +7,8 @@
 use std::fmt::Write;
 
 use xray_protocol::{
-    preset_groups, AmdahlBucket, BottleneckBadge, DiskTransport, FindingSeverity, PhaseBucket,
-    StepNameSource, StepSummary, TelemetryLevel, XrayReport,
+    preset_groups, AmdahlBucket, BottleneckBadge, CollectorGroup, DiskTransport, FindingSeverity,
+    PhaseBucket, StepNameSource, StepSummary, TelemetryLevel, XrayReport,
 };
 
 use crate::buckets::{bucket_short_label, bucket_stage_code};
@@ -409,6 +409,25 @@ fn render_hardware_and_gauges(out: &mut String, report: &XrayReport, kpi: &KpiSu
             .map(|(k, v)| format!("`{}={}`", escape_code(k), escape_code(v)))
             .collect();
         let _ = writeln!(out, "- **Annotations:** {}", pairs.join(" · "));
+    }
+    if report.run_context.step_name_source == StepNameSource::Fallback && !report.steps.is_empty() {
+        let effective_groups = if report.telemetry_groups.is_empty() {
+            preset_groups(report.telemetry_level)
+        } else {
+            report.telemetry_groups.clone()
+        };
+        let has_github = effective_groups.contains(&CollectorGroup::Github);
+        let has_processes = effective_groups.contains(&CollectorGroup::Processes);
+        let note = if !has_github && !has_processes {
+            "Per-step waterfall, Amdahl stage buckets, and Cache ROI are unavailable because custom `collect` / `telemetry-level` settings disabled both `github` and `processes` collectors. Keep the default `telemetry-level: standard` (or use `telemetry-level: lite` / include `github` with `permissions.actions: read`) to restore per-step attribution."
+        } else if !has_github {
+            "Exact YAML step names are unavailable because the `github` collector group is disabled. Enable `github` (default in `lite` / `standard`) with `permissions.actions: read` for full step attribution."
+        } else {
+            "Exact YAML step names fell back because the GitHub Jobs API did not return steps for this job. Ensure job-level `permissions:` includes `actions: read` and `fetch-step-names: true`."
+        };
+        let _ = writeln!(out);
+        let _ = writeln!(out, "> [!NOTE]");
+        let _ = writeln!(out, "> {note}");
     }
     let _ = writeln!(out);
 

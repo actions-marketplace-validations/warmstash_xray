@@ -277,6 +277,39 @@ describe("lifecycle & chaos tests", () => {
     }
   });
 
+  it("warns in pre when collect disables both github and processes", async () => {
+    for (const [collect, expectWarn] of [
+      ["system,network", true],
+      ["", false],
+      ["system,network,github", false],
+    ] as const) {
+      const tmp = makeTempDir("xray-lc-collect-");
+      const restore = resetEnv(
+        tmp,
+        collect ? { INPUT_COLLECT: collect } : {},
+      );
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        chunks.push(typeof chunk === "string" ? chunk : chunk.toString());
+        return true;
+      }) as typeof process.stdout.write;
+      try {
+        await runPre({ platform: "darwin", arch: "arm64" });
+        const logged = chunks.join("");
+        assert.equal(
+          logged.includes("Job execution"),
+          expectWarn,
+          `collect="${collect}" logged: ${logged}`,
+        );
+      } finally {
+        process.stdout.write = origWrite;
+        restore();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("chaos 3: Jobs API 403 fails open and still renders summary", async () => {
     const srv = http.createServer((_req, res) => {
       res.writeHead(403);

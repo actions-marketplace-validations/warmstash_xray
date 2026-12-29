@@ -174,14 +174,14 @@ See [warmstash.com/mcp](https://warmstash.com/mcp/) for per-agent setup instruct
 | Input | Default | Description |
 | :--- | :--- | :--- |
 | `telemetry-level` | `standard` | Preset depth: `minimal` (system only), `lite` (+placement/github), `standard` (+processes/network/workspace), or `deep` (+build-tool traces) |
-| `collect` | `""` | Delta tokens (`+tools,-workspace`) or explicit comma-separated collector groups |
+| `collect` | `""` | Leave empty for 99% of workflows (default `standard` preset). Delta tokens (`+tools,-workspace`) modify `telemetry-level`; a bare list (`system,network`) **replaces** the preset completely — omitting both `github` and `processes` disables per-step waterfalls, Amdahl stage buckets, and Cache ROI. If a security policy forbids process/workspace inspection, use `telemetry-level: lite` or `collect: -processes,-workspace` (keeping `github` + `actions: read`). |
 | `write-summary` | `true` | Append Markdown report to `$GITHUB_STEP_SUMMARY` |
 | `write-html` | `false` | Optional local standalone zero-CDN `xray-report.html` (interactive 1 Hz timelines are hosted at `app.warmstash.com/xray` and via 7-day OIDC previews) |
 | `artifact-name` | `""` | Upload `xray-report.json` and `xray-summary.md` (plus `xray-report.html` if `write-html: true`) directly from `post` |
 | `artifact-retention-days` | `0` | Retention days for uploaded artifact (`0` uses repository default) |
 | `report-path` | `""` | Directory or file prefix to copy generated report files for `actions/upload-artifact` |
 | `sample-interval-ms` | `1000` | `/proc` sampling interval in milliseconds (clamped `250..=5000`) |
-| `fetch-step-names` | `true` | Overlay exact YAML step names via one read-only Jobs API call (`3s` timeout, fail-open) |
+| `fetch-step-names` | `true` | Overlay exact YAML step names via one read-only Jobs API call (`3s` timeout, fail-open). Requires the `github` collector group (default in `lite`/`standard`/`deep`) and `actions: read` when `permissions:` is declared. |
 | `detect-cloud-metadata` | `true` | At most one `150ms` DMI-targeted IMDS lookup for instance/region/zone (never credentials) |
 | `upload-report` | `true` | Publish sanitized profile via keyless GitHub OIDC (`id-token: write` required) to unlock interactive 1 Hz timelines, 7-day previews, full step waterfalls, and `app.warmstash.com/xray` |
 | `preview-link` | `true` | Show 7-day live interactive preview link in `$GITHUB_STEP_SUMMARY` when OIDC publishing succeeds |

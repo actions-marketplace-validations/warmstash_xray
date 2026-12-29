@@ -1803,3 +1803,37 @@ fn placement_precedence_and_rules_014_through_018_and_diff_region() {
     assert!(diff.region_mismatch);
     assert!(render_diff_markdown(&diff).contains("Runner region mismatch"));
 }
+
+#[test]
+fn markdown_summary_explains_fallback_step_source_causes() {
+    use xray_protocol::CollectorGroup;
+    let mut rep = empty_report(4, 16_000);
+    let mut fallback_step = make_step(0, "Job execution", PhaseBucket::Other, 30_000);
+    fallback_step.name_source = StepNameSource::Fallback;
+    rep.steps = vec![fallback_step];
+    rep.run_context.step_name_source = StepNameSource::Fallback;
+
+    rep.telemetry_groups = vec![CollectorGroup::System, CollectorGroup::Network];
+    let md_both_off = render_markdown_summary(&rep, None);
+    assert!(md_both_off.contains("> [!NOTE]"));
+    assert!(md_both_off.contains("disabled both `github` and `processes`"));
+
+    rep.telemetry_groups = vec![CollectorGroup::System, CollectorGroup::Processes];
+    let md_no_github = render_markdown_summary(&rep, None);
+    assert!(md_no_github.contains("> [!NOTE]"));
+    assert!(md_no_github.contains("`github` collector group is disabled"));
+
+    rep.telemetry_groups = vec![
+        CollectorGroup::System,
+        CollectorGroup::Github,
+        CollectorGroup::Processes,
+    ];
+    let md_api_empty = render_markdown_summary(&rep, None);
+    assert!(md_api_empty.contains("> [!NOTE]"));
+    assert!(md_api_empty.contains("actions: read"));
+    assert!(md_api_empty.contains("fetch-step-names: true"));
+
+    rep.run_context.step_name_source = StepNameSource::GithubApi;
+    let md_api_ok = render_markdown_summary(&rep, None);
+    assert!(!md_api_ok.contains("> [!NOTE]"));
+}

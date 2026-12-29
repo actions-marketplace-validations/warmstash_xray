@@ -109,6 +109,12 @@ describe("GitHub Jobs API step-name fetcher", () => {
         res.writeHead(status);
         res.end("error");
       });
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        chunks.push(typeof chunk === "string" ? chunk : chunk.toString());
+        return true;
+      }) as typeof process.stdout.write;
       try {
         const res = await fetchJobSteps({
           token: "ghs_test",
@@ -117,7 +123,20 @@ describe("GitHub Jobs API step-name fetcher", () => {
           apiBaseUrl: srv.url,
         });
         assert.equal(res, null);
+        const logged = chunks.join("");
+        if (status === 403) {
+          assert.ok(
+            logged.includes("actions: read"),
+            `expected HTTP 403 log to mention actions: read, got: ${logged}`,
+          );
+        } else {
+          assert.ok(
+            logged.includes(`Jobs API HTTP ${status}`),
+            `expected HTTP ${status} log, got: ${logged}`,
+          );
+        }
       } finally {
+        process.stdout.write = origWrite;
         await srv.close();
       }
     }
