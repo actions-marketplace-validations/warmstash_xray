@@ -18,7 +18,7 @@ use crate::proc_parsers::{
     classify_cpu_sku, classify_disk_transport, format_rfc3339_utc_ms, parse_block_scheduler,
     parse_cache_size_kib, parse_cgroup_mem_limit_mib, parse_cgroup_v2_cpu_max,
     parse_cgroup_v2_cpu_stat, parse_cgroup_v2_mem_events, parse_cloud_init_instance_data,
-    parse_cpuinfo, parse_net_dev, parse_node_online_count, parse_proc_filesystems,
+    parse_cpuinfo, parse_net_dev_excluding, parse_node_online_count, parse_proc_filesystems,
     parse_proc_meminfo, parse_proc_mounts, parse_proc_pid_stat, parse_resolv_conf_placement,
     round2,
 };
@@ -330,6 +330,44 @@ pub fn read_stacked_dm_devs<S: std::hash::BuildHasher>(
     stacked
 }
 
+/// Returns network interfaces that are enslaved to a bonding/failover master (such as Azure
+/// Accelerated Networking SR-IOV VF slaves whose traffic is already accounted on `eth0`).
+#[must_use]
+pub fn read_slave_net_ifaces() -> HashSet<String> {
+    read_slave_net_ifaces_in(Path::new("/sys/class/net"))
+}
+
+pub(crate) fn read_slave_net_ifaces_in(sys_net_dir: &Path) -> HashSet<String> {
+    const IFF_SLAVE: u32 = 0x0800;
+    let mut slaves = HashSet::new();
+    let Ok(entries) = fs::read_dir(sys_net_dir) else {
+        return slaves;
+    };
+    for entry in entries.flatten() {
+        let iface_dir = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let has_master = fs::symlink_metadata(iface_dir.join("master")).is_ok();
+        let is_slave_flag = fs::read_to_string(iface_dir.join("flags"))
+            .ok()
+            .and_then(|raw| {
+                let trimmed = raw.trim();
+                let hex = trimmed
+                    .strip_prefix("0x")
+                    .or_else(|| trimmed.strip_prefix("0X"))
+                    .unwrap_or(trimmed);
+                u32::from_str_radix(hex, 16).ok()
+            })
+            .is_some_and(|flags| (flags & IFF_SLAVE) != 0);
+        if has_master || is_slave_flag {
+            slaves.insert(name);
+        }
+    }
+    slaves
+}
+
 /// Mount space and inode snapshot returned by a single `stat` + `statvfs` pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MountSpace {
@@ -487,7 +525,10 @@ fn capture_storage_topology(workspace: Option<&Path>) -> StorageTopology {
     };
 
     let net_text = read_to_string_opt("/proc/net/dev").unwrap_or_default();
-    let mut network_interfaces: Vec<String> = parse_net_dev(&net_text).into_keys().collect();
+    let slave_ifaces = read_slave_net_ifaces();
+    let mut network_interfaces: Vec<String> = parse_net_dev_excluding(&net_text, &slave_ifaces)
+        .into_keys()
+        .collect();
     network_interfaces.sort();
 
     StorageTopology {
@@ -909,7 +950,9 @@ fn read_trimmed_opt(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::infer_hypervisor;
+    use super::{infer_hypervisor, read_slave_net_ifaces_in};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn infers_extended_hypervisors_and_bare_metal() {
@@ -938,5 +981,31 @@ mod tests {
             Some("VMware")
         );
         assert_eq!(infer_hypervisor(None, None), None);
+    }
+
+    #[test]
+    fn detects_slave_net_ifaces_via_master_or_iff_slave_flag() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("xray-sys-net-test-{}-{nanos}", std::process::id()));
+        let eth0 = root.join("eth0");
+        let enp = root.join("enP1s1");
+        let ens5 = root.join("ens5");
+        fs::create_dir_all(&eth0).unwrap();
+        fs::create_dir_all(&enp).unwrap();
+        fs::create_dir_all(&ens5).unwrap();
+        fs::write(eth0.join("flags"), "0x1003\n").unwrap();
+        fs::write(enp.join("flags"), "0x1003\n").unwrap();
+        fs::write(enp.join("master"), "").unwrap();
+        fs::write(ens5.join("flags"), "0x1803\n").unwrap();
+
+        let slaves = read_slave_net_ifaces_in(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(slaves.contains("enP1s1"));
+        assert!(slaves.contains("ens5"));
+        assert!(!slaves.contains("eth0"));
     }
 }

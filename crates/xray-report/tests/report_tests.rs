@@ -2032,3 +2032,28 @@ fn detects_extended_runner_providers_and_self_hosted_clouds() {
         assert_eq!(got.provider, expected_provider, "vendor={vendor}");
     }
 }
+
+#[test]
+fn rule_001_suppresses_two_core_finding_for_fallback_step() {
+    let mut rep = empty_report(2, 8_000);
+    rep.samples.push(make_sample(0, 2.0, 1_024, 6_976));
+
+    let mut fallback_step = make_step(0, "Job execution", PhaseBucket::Other, 80_000);
+    fallback_step.name_source = StepNameSource::Fallback;
+    fallback_step.max_single_core_pct = 99.0;
+    fallback_step.avg_active_cores = 1.05;
+    fallback_step.p95_active_cores = 2.0;
+    rep.steps = vec![fallback_step];
+    rep.run_context.step_name_source = StepNameSource::Fallback;
+    assert!(
+        !evaluate_findings(&rep).iter().any(|f| f.id == "XRAY-001"),
+        "expected XRAY-001 to be suppressed for synthetic fallback step"
+    );
+
+    rep.steps[0].name_source = StepNameSource::GithubApi;
+    rep.run_context.step_name_source = StepNameSource::GithubApi;
+    assert!(
+        evaluate_findings(&rep).iter().any(|f| f.id == "XRAY-001"),
+        "expected XRAY-001 to fire for real single-core-bound step"
+    );
+}
