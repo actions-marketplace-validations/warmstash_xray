@@ -43,6 +43,7 @@ jobs:
 
 - `id-token: write` grants zero write access to repository code, pull requests, packages, or secrets; it lets the runner mint a short-lived signed OIDC token so WarmStash Cloud can verify repo identity and unlock interactive 1 Hz timelines, 7-day live preview links, full step waterfalls, Amdahl `0.0s` ceilings, and 30-day trends.
 - `actions: read` lets `fetch-step-names: true` overlay exact YAML step names (read-only metadata).
+- On strict or AWS OIDC / CodeBuild jobs where process command lines should not leave the runner, set `telemetry-level: lite` (zero process `argv` or workspace reads while keeping 1 Hz timelines, 7-day previews, exact YAML step waterfalls, and 30-day trends).
 - Without `id-token: write`, X-Ray skips cloud publishing and renders only a compact offline hardware and KPI snapshot.
 
 ### Step 2: Install the read-only WarmStash GitHub App
@@ -131,12 +132,24 @@ NET   █▇▆▅▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (peak 82
 
 ## Common Workflows & Recipes
 
-### SHA-Pinned Example
+### SHA-Pinned 1-Job Trial (CodeBuild / Zero-Argv)
 
-Pin `warmstash/xray@<commit-sha>` to any release commit from `.github/workflows/release.yml` to pin `action.yml`, `dist/bundle.js`, and the expected binary SHA-256 digests in `dist/checksums.json` together:
+Pin `warmstash/xray@<release-commit-sha>` to any release commit from [GitHub Releases](https://github.com/warmstash/xray/releases) (built by `.github/workflows/release.yml`) to lock `action.yml`, `dist/bundle.js`, and the expected binary SHA-256 digests in `dist/checksums.json` together:
 
 ```yaml
-- uses: warmstash/xray@<release-commit-sha> # v1.4.3
+jobs:
+  ci:
+    runs-on: ubuntu-latest # or codebuild-... / self-hosted Linux
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # Pin to a release commit SHA from https://github.com/warmstash/xray/releases
+      - uses: warmstash/xray@<release-commit-sha> # v1.4.4
+        with:
+          telemetry-level: lite # optional: zero process argv, zero workspace reads
+      - uses: actions/checkout@v4
 ```
 
 ### Save Optional JSON Artifact or Local HTML
@@ -181,6 +194,21 @@ See [warmstash.com/mcp](https://warmstash.com/mcp/) for per-agent setup instruct
 | **Allowlist-only redaction** | Child process arguments pass a strict allowlist redactor; secrets, env vars, build logs, and source files are never collected. |
 | **Keyless OIDC cloud publishing** | Publishes sanitized profiles exclusively via verified keyless GitHub OIDC (`permissions: { contents: read, actions: read, id-token: write }` → `/v1/ingest/xray`, 90-day retention) with no unverified fallback and no static API keys. Jobs already holding `id-token: write` (e.g., AWS OIDC deploy / CodeBuild) mint a separate `warmstash.com`-audience JWT and can set `telemetry-level: lite` to omit process `argv`. Connect the read-only [WarmStash GitHub App](https://github.com/apps/warmstash/installations/new) at [app.warmstash.com/xray](https://app.warmstash.com/xray) (zero source code access) to view private 30-day trends, runner lottery spread, rightsizing, and 1 Hz timelines. Missing `id-token: write` skips publishing and shows only a compact offline hardware/KPI snapshot. See [warmstash.com/privacy](https://warmstash.com/privacy/) for full retention and compliance disclosures. |
 
+### 60-Second Security Audit & Allowlist Redaction Proof
+
+The static musl Rust sampler has zero HTTP or TLS dependencies (it cannot open network sockets). Inspect every network call, download check, and redaction rule directly:
+
+- [`SECURITY.md`](SECURITY.md) (audit map & threat model) · [`docs/sample-xray-report.json`](docs/sample-xray-report.json) (exact payload sample)
+- [`action/src/binary.ts`](action/src/binary.ts) + [`dist/checksums.json`](dist/checksums.json) (pinned SHA-256 verification)
+- [`action/src/upload.ts`](action/src/upload.ts) (OIDC-only upload, zero unverified fallback) · [`crates/xray-sampler/src/redactor.rs`](crates/xray-sampler/src/redactor.rs) (allowlist redactor)
+
+| Raw `argv` seen by kernel | Emitted `argv_redacted` |
+| :--- | :--- |
+| `git clone https://ghp_SECRET...@github.com/org/private-repo.git` | `git clone` |
+| `curl -fsSL -H "Authorization: Bearer ..." https://api.example.com/secret?sig=abc` | `curl` |
+| `docker login -u admin --password=supersecret registry.internal.local` | `docker login` |
+| `cargo build --release --manifest-path /workspace/secret/Cargo.toml` | `cargo build --release` |
+
 ## Key Inputs
 
 | Input | Default | Description |
@@ -195,6 +223,8 @@ See [warmstash.com/mcp](https://warmstash.com/mcp/) for per-agent setup instruct
 | `sample-interval-ms` | `1000` | `/proc` sampling interval in milliseconds (clamped `250..=5000`) |
 | `fetch-step-names` | `true` | Overlay exact YAML step names via one read-only Jobs API call (`3s` timeout, fail-open). Requires the `github` collector group (default in `lite`/`standard`/`deep`) and `actions: read` when `permissions:` is declared. |
 | `detect-cloud-metadata` | `false` | Opt-in bounded `150ms` DMI-targeted IMDS lookup for instance/region/zone (never credentials). Local DMI, `cloud-init`, and allowlisted env hints detect placement without IMDS. |
+| `xray-path` | `""` | Path to a pre-installed `xray` binary on custom or restricted-egress runners (skips runtime download) |
+| `binary-cdn-url` | `"https://releases.warmstash.com"` | Override binary download base URL (set empty string to fall back directly to GitHub Releases) |
 | `upload-report` | `true` | Publish sanitized profile via keyless GitHub OIDC (`id-token: write` required) to unlock interactive 1 Hz timelines, 7-day previews, full step waterfalls, and `app.warmstash.com/xray` |
 | `preview-link` | `true` | Show 7-day live interactive preview link in `$GITHUB_STEP_SUMMARY` when OIDC publishing succeeds |
 
@@ -227,6 +257,12 @@ just build-release
 ```
 
 </details>
+
+## Maintainer, Why X-Ray Is Free & Contact
+
+- **Maintainer:** Built and maintained by the [WarmStash Team](https://github.com/warmstash) (independent developer-infrastructure project; see [warmstash.com/privacy](https://warmstash.com/privacy/) and [warmstash.com/terms](https://warmstash.com/terms/)).
+- **Why X-Ray is free:** WarmStash builds paid persistent build caching for GitHub Actions (`warmstash/cache@v1`, `$100/mo` Team, invite-only preview). X-Ray is free and dual-licensed MIT / Apache-2.0 so teams can verify with Amdahl `0.0s` ceilings whether caching actually helps before paying anything. WarmStash does not sell CI telemetry and does not train AI models on customer data.
+- **Contact:** Security [`security@warmstash.com`](mailto:security@warmstash.com) · Privacy [`privacy@warmstash.com`](mailto:privacy@warmstash.com) · Team/Enterprise [`sales@warmstash.com`](mailto:sales@warmstash.com) · Legal [`legal@warmstash.com`](mailto:legal@warmstash.com).
 
 ## License
 
