@@ -391,6 +391,16 @@ jobs:
             fi
           done
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign release assets with keyless Sigstore
+        run: |
+          set -euo pipefail
+          for f in release-assets/xray-linux-x64 release-assets/xray-linux-x64.zst release-assets/xray-linux-arm64 release-assets/xray-linux-arm64.zst; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
+          done
+
       - name: Push release and moving major tags
         env:
           GH_TOKEN: ${{ github.token }}
@@ -454,6 +464,31 @@ jobs:
             git_auth push --force origin "refs/tags/${EXTRA_MAJOR_TAG}"
           fi
 
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/xray-linux-x64
+            release-assets/xray-linux-x64.zst
+            release-assets/xray-linux-x64.sha256
+            release-assets/xray-linux-arm64
+            release-assets/xray-linux-arm64.zst
+            release-assets/xray-linux-arm64.sha256
+
+      - name: Stage SLSA provenance bundle for release
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BUNDLE_PATH" && -f "$BUNDLE_PATH" ]]; then
+            cp "$BUNDLE_PATH" "release-assets/xray-${TAG}.intoto.jsonl"
+          else
+            echo "::error::Expected attestation bundle at '${BUNDLE_PATH}'."
+            exit 1
+          fi
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,7 +533,3 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-assets/*
