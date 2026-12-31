@@ -1173,6 +1173,21 @@ fn overlay_gha_env(ctx: &mut RunContextInput) {
         "TENKI_RUNNER_ID",
         "BUILDJET_RUNNER_ID",
         "CIRRUS_RUNNER_ID",
+        "CODEBUILD_BUILD_ID",
+        "CODEBUILD_BUILD_ARN",
+        "CODEBUILD_SRC_DIR",
+        "CODEBUILD_INITIATOR",
+        "ACTIONS_RUNNER_POD_NAME",
+        "KUBERNETES_SERVICE_HOST",
+        "SPRINTERS_JOB_ID",
+        "FLY_MACHINE_ID",
+        "FLY_ALLOC_ID",
+        "FLY_APP_NAME",
+        "ORKA_VM_NAME",
+        "TART_VM_NAME",
+        "ECS_CONTAINER_METADATA_URI_V4",
+        "ECS_CONTAINER_METADATA_URI",
+        "NOMAD_ALLOC_ID",
     ];
     const PROVIDER_REGION_KEYS: &[&str] = &[
         "BLACKSMITH_REGION",
@@ -1182,6 +1197,9 @@ fn overlay_gha_env(ctx: &mut RunContextInput) {
         "NSC_REGION",
         "DEPOT_REGION",
         "UBICLOUD_REGION",
+        "SPRINTERS_REGION",
+        "FLY_REGION",
+        "NOMAD_REGION",
     ];
     let fill = |slot: &mut Option<String>, key: &str| {
         if slot.is_none() {
@@ -1220,6 +1238,13 @@ fn overlay_gha_env(ctx: &mut RunContextInput) {
             ctx.provider_env_hints.push((*key).to_string());
         }
     }
+    if matches!(
+        std::env::var("ACT").ok().as_deref().map(str::trim),
+        Some("true" | "1")
+    ) && !ctx.provider_env_hints.iter().any(|h| h == "ACT")
+    {
+        ctx.provider_env_hints.push("ACT".to_string());
+    }
     for key in PROVIDER_REGION_KEYS {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
@@ -1233,6 +1258,28 @@ fn overlay_gha_env(ctx: &mut RunContextInput) {
                 ctx.provider_region_hints
                     .entry((*key).to_string())
                     .or_insert_with(|| trimmed.to_string());
+            }
+        }
+    }
+    let is_aws_runner = ctx
+        .provider_env_hints
+        .iter()
+        .any(|h| h.starts_with("CODEBUILD_") || h.starts_with("ECS_CONTAINER_METADATA_URI"));
+    if is_aws_runner {
+        for key in ["AWS_REGION", "AWS_DEFAULT_REGION"] {
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if trimmed != "1"
+                    && (2..=48).contains(&trimmed.len())
+                    && trimmed.as_bytes()[0].is_ascii_alphanumeric()
+                    && trimmed
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                {
+                    ctx.provider_region_hints
+                        .entry(key.to_string())
+                        .or_insert_with(|| trimmed.to_string());
+                }
             }
         }
     }

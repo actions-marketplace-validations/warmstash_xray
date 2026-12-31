@@ -1,6 +1,6 @@
 //! Background 1 Hz `/proc` + PSI + disk + net sampler daemon with clean `SIGTERM` flush.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -14,14 +14,15 @@ use xray_protocol::{
 
 use crate::hardware::{
     ensure_private_state_dir, is_allowed_whole_block_dev, read_allowed_whole_block_devs,
-    read_cgroup_limits, read_cgroup_tick, read_stacked_dm_devs, stat_mount_space_ext, utc_now_ms,
-    write_bytes_atomic_private, write_json_atomic,
+    read_cgroup_limits, read_cgroup_tick, read_slave_net_ifaces, read_stacked_dm_devs,
+    stat_mount_space_ext, utc_now_ms, write_bytes_atomic_private, write_json_atomic,
 };
 use crate::proc_parsers::{
     compute_cpu_delta, compute_disk_delta_with_stacked, compute_net_delta, compute_psi_pct,
-    compute_sched_rates, parse_diskstats, parse_net_dev, parse_proc_file_nr, parse_proc_meminfo,
-    parse_proc_net_snmp, parse_proc_net_sockstat, parse_proc_stat, parse_proc_vmstat, parse_psi,
-    round2, CpuStatSnapshot, DiskDevStat, NetDevStat, PsiSample, TcpSnmpSnapshot, VmStatSnapshot,
+    compute_sched_rates, is_excluded_net_iface, parse_diskstats, parse_net_dev_excluding,
+    parse_proc_file_nr, parse_proc_meminfo, parse_proc_net_snmp, parse_proc_net_sockstat,
+    parse_proc_stat, parse_proc_vmstat, parse_psi, round2, CpuStatSnapshot, DiskDevStat,
+    NetDevStat, PsiSample, TcpSnmpSnapshot, VmStatSnapshot,
 };
 use crate::process_tree::ProcessTreeTracker;
 use crate::SamplerError;
@@ -138,6 +139,8 @@ pub fn run_sampler_daemon(config: &DaemonConfig) -> Result<SamplerRunOutput, Sam
     let mut whole_devs = read_allowed_whole_block_devs();
     let mut stacked_devs = read_stacked_dm_devs(&whole_devs);
     let mut seen_disk_names = read_diskstats_device_names();
+    let mut slave_net_ifaces = read_slave_net_ifaces();
+    let mut seen_net_ifaces = read_net_dev_names();
     let root_dev_id = config
         .init_state
         .storage
@@ -215,7 +218,12 @@ pub fn run_sampler_daemon(config: &DaemonConfig) -> Result<SamplerRunOutput, Sam
         min_inodes: min_mount_inodes,
         end_inodes: end_mount_inodes,
     };
-    let mut baseline = capture_baseline(&whole_devs, start_instant, enable_network);
+    let mut baseline = capture_baseline(
+        &whole_devs,
+        &slave_net_ifaces,
+        start_instant,
+        enable_network,
+    );
     if baseline.psi_cpu.is_none() && baseline.psi_mem.is_none() && baseline.psi_io.is_none() {
         warnings.push("PSI (/proc/pressure/*) unavailable on this kernel".to_string());
     }
@@ -274,6 +282,8 @@ pub fn run_sampler_daemon(config: &DaemonConfig) -> Result<SamplerRunOutput, Sam
                 &mut whole_devs,
                 &mut stacked_devs,
                 &mut seen_disk_names,
+                &mut slave_net_ifaces,
+                &mut seen_net_ifaces,
                 start_instant,
                 now,
                 &mut mounts,
@@ -309,6 +319,8 @@ pub fn run_sampler_daemon(config: &DaemonConfig) -> Result<SamplerRunOutput, Sam
             &mut whole_devs,
             &mut stacked_devs,
             &mut seen_disk_names,
+            &mut slave_net_ifaces,
+            &mut seen_net_ifaces,
             start_instant,
             end_instant,
             &mut mounts,
@@ -422,7 +434,8 @@ pub fn run_sampler_daemon(config: &DaemonConfig) -> Result<SamplerRunOutput, Sam
 }
 
 fn capture_baseline(
-    whole_devs: &std::collections::HashSet<String>,
+    whole_devs: &HashSet<String>,
+    slave_net_ifaces: &HashSet<String>,
     now: Instant,
     enable_network: bool,
 ) -> SystemBaseline {
@@ -438,7 +451,8 @@ fn capture_baseline(
         .and_then(|t| parse_psi(&t));
     let disk =
         fs::read_to_string("/proc/diskstats").map_or_default(|t| parse_diskstats(&t, whole_devs));
-    let net = fs::read_to_string("/proc/net/dev").map_or_default(|t| parse_net_dev(&t));
+    let net = fs::read_to_string("/proc/net/dev")
+        .map_or_default(|t| parse_net_dev_excluding(&t, slave_net_ifaces));
     let vmstat = fs::read_to_string("/proc/vmstat").map_or_default(|t| parse_proc_vmstat(&t));
     let (cgroup_throttled_usec, _) = read_cgroup_tick();
     let snmp = if enable_network {
@@ -518,12 +532,52 @@ fn discover_new_block_devs(
     newly_attached
 }
 
+fn read_net_dev_names() -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Ok(text) = fs::read_to_string("/proc/net/dev") {
+        for line in text.lines() {
+            if let Some((raw_iface, _)) = line.split_once(':') {
+                let iface = raw_iface.trim();
+                if !iface.is_empty() && !is_excluded_net_iface(iface) {
+                    names.insert(iface.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+fn discover_new_net_ifaces(
+    text: &str,
+    slave_net_ifaces: &mut HashSet<String>,
+    seen_net_ifaces: &mut HashSet<String>,
+) {
+    let mut saw_new = false;
+    for line in text.lines() {
+        let Some((raw_iface, _)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = raw_iface.trim();
+        if iface.is_empty() || is_excluded_net_iface(iface) {
+            continue;
+        }
+        if seen_net_ifaces.insert(iface.to_string()) {
+            saw_new = true;
+        }
+    }
+    if saw_new {
+        *slave_net_ifaces = read_slave_net_ifaces();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn take_sample(
     prev: &SystemBaseline,
-    whole_devs: &mut std::collections::HashSet<String>,
-    stacked_devs: &mut std::collections::HashSet<String>,
-    seen_disk_names: &mut std::collections::HashSet<String>,
+    whole_devs: &mut HashSet<String>,
+    stacked_devs: &mut HashSet<String>,
+    seen_disk_names: &mut HashSet<String>,
+    slave_net_ifaces: &mut HashSet<String>,
+    seen_net_ifaces: &mut HashSet<String>,
     start_instant: Instant,
     now: Instant,
     mounts: &mut MountTracker,
@@ -533,6 +587,8 @@ fn take_sample(
     let diskstats_text = fs::read_to_string("/proc/diskstats").unwrap_or_default();
     let newly_attached =
         discover_new_block_devs(&diskstats_text, whole_devs, stacked_devs, seen_disk_names);
+    let net_text = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+    discover_new_net_ifaces(&net_text, slave_net_ifaces, seen_net_ifaces);
     let vmstat = fs::read_to_string("/proc/vmstat").map_or_default(|t| parse_proc_vmstat(&t));
     let (cgroup_throttled_usec, cgroup_mem_current_mib) = read_cgroup_tick();
     let snmp = if net_accum.enable_network {
@@ -555,7 +611,7 @@ fn take_sample(
             .ok()
             .and_then(|t| parse_psi(&t)),
         disk: parse_diskstats(&diskstats_text, whole_devs),
-        net: fs::read_to_string("/proc/net/dev").map_or_default(|t| parse_net_dev(&t)),
+        net: parse_net_dev_excluding(&net_text, slave_net_ifaces),
         vmstat,
         cgroup_throttled_usec,
         snmp,

@@ -5,7 +5,7 @@ use std::fmt::Write;
 use serde_json::{json, Map};
 use xray_protocol::{
     effective_groups, has_group, CollectorGroup, DiskTransport, Finding, FindingSeverity,
-    PhaseBucket, XrayReport,
+    PhaseBucket, StepNameSource, XrayReport,
 };
 
 const MTIME_SENSITIVE_TOOLS: &[&str] = &[
@@ -189,8 +189,12 @@ fn rule_001_single_core_overprovisioned(report: &XrayReport) -> Option<Finding> 
 
     // `logical_cpus == 2`: emit informational note for dominant single-core steps >= 30s,
     // never recommending downsizing below 2 cores.
+    // Skip synthetic fallback steps whose whole-job average mixes idle/checkout/parallel periods.
     let single_step = report.steps.iter().find(|s| {
-        s.duration_ms >= 30_000 && s.max_single_core_pct >= 80.0 && s.avg_active_cores <= 1.35
+        s.name_source != StepNameSource::Fallback
+            && s.duration_ms >= 30_000
+            && s.max_single_core_pct >= 80.0
+            && s.avg_active_cores <= 1.35
     })?;
     let mut evidence = Map::new();
     evidence.insert("logical_cpus".to_string(), json!(cpus));

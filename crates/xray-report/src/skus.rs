@@ -17,6 +17,11 @@ const SKU_TABLE: &[SkuReference] = &[
         provenance: "Observed in live ubuntu-24.04 benchmarks",
     },
     SkuReference {
+        sku_key: "xeon-6973p-c",
+        class_label: "fast / NVMe class (Granite Rapids)",
+        provenance: "Observed in live Azure/GHA runners",
+    },
+    SkuReference {
         sku_key: "xeon-8573c",
         class_label: "fast (Emerald Rapids)",
         provenance: "Observed in live ubuntu-24.04 benchmarks",
@@ -25,6 +30,11 @@ const SKU_TABLE: &[SkuReference] = &[
         sku_key: "epyc-9v74",
         class_label: "fast (Genoa)",
         provenance: "Observed in live ubuntu-24.04 benchmarks",
+    },
+    SkuReference {
+        sku_key: "epyc-9v45",
+        class_label: "fast (Turin)",
+        provenance: "Observed in live Azure/GHA runners",
     },
     SkuReference {
         sku_key: "epyc-7763",

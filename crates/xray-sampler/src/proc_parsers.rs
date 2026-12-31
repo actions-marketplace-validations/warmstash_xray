@@ -489,16 +489,20 @@ pub fn is_excluded_net_iface(name: &str) -> bool {
         || name.starts_with("tap")
 }
 
-/// Parses `/proc/net/dev`, skipping loopback and container virtual interfaces.
+/// Parses `/proc/net/dev`, skipping loopback, container virtual interfaces, and any caller-supplied
+/// enslaved/excluded interfaces.
 #[must_use]
-pub fn parse_net_dev(text: &str) -> HashMap<String, NetDevStat> {
+pub fn parse_net_dev_excluding<S: std::hash::BuildHasher>(
+    text: &str,
+    excluded_ifaces: &HashSet<String, S>,
+) -> HashMap<String, NetDevStat> {
     let mut out = HashMap::new();
     for line in text.lines() {
         let Some((raw_iface, rest)) = line.split_once(':') else {
             continue;
         };
         let iface = raw_iface.trim();
-        if iface.is_empty() || is_excluded_net_iface(iface) {
+        if iface.is_empty() || is_excluded_net_iface(iface) || excluded_ifaces.contains(iface) {
             continue;
         }
         let cols: Vec<&str> = rest.split_whitespace().collect();
@@ -510,6 +514,13 @@ pub fn parse_net_dev(text: &str) -> HashMap<String, NetDevStat> {
         out.insert(iface.to_string(), NetDevStat { rx_bytes, tx_bytes });
     }
     out
+}
+
+/// Parses `/proc/net/dev`, skipping loopback and container virtual interfaces.
+#[must_use]
+pub fn parse_net_dev(text: &str) -> HashMap<String, NetDevStat> {
+    let empty = HashSet::new();
+    parse_net_dev_excluding(text, &empty)
 }
 
 /// Computes network KiB/s rates, ignoring newly appearing interfaces until next tick.
@@ -744,6 +755,8 @@ pub fn classify_cpu_sku(cpu_model: &str, kernel_release: &str) -> SkuClassificat
     let low = cpu_model.to_ascii_lowercase();
     let (sku_key, sku_tier) = if low.contains("6975p-c") {
         (Some("xeon-6975p-c"), Some("fast"))
+    } else if low.contains("6973p-c") {
+        (Some("xeon-6973p-c"), Some("fast"))
     } else if low.contains("8573c") {
         (Some("xeon-8573c"), Some("fast"))
     } else if low.contains("8488c") {
@@ -754,6 +767,8 @@ pub fn classify_cpu_sku(cpu_model: &str, kernel_release: &str) -> SkuClassificat
         (Some("xeon-8259cl"), Some("baseline"))
     } else if low.contains("epyc 9v74") {
         (Some("epyc-9v74"), Some("fast"))
+    } else if low.contains("epyc 9v45") {
+        (Some("epyc-9v45"), Some("fast"))
     } else if low.contains("epyc 9654") {
         (Some("epyc-9654"), Some("fast"))
     } else if low.contains("epyc 9554") {
@@ -1606,6 +1621,36 @@ enp0s6: 11264 1 0 0 0 0 0 0 7168 1 0 0 0 0 0 0
     }
 
     #[test]
+    fn net_dev_excluding_drops_slave_vf_to_prevent_double_counting() {
+        let excluded: HashSet<String> = ["enP1s1".to_string()].into_iter().collect();
+        let n1 = "\
+Inter-|   Receive | Transmit
+  eth0: 1024 1 0 0 0 0 0 0 2048 1 0 0 0 0 0 0
+enP1s1: 1024 1 0 0 0 0 0 0 2048 1 0 0 0 0 0 0
+";
+        let n2 = "\
+Inter-|   Receive | Transmit
+  eth0: 11264 1 0 0 0 0 0 0 7168 1 0 0 0 0 0 0
+enP1s1: 11264 1 0 0 0 0 0 0 7168 1 0 0 0 0 0 0
+";
+        let p1 = parse_net_dev_excluding(n1, &excluded);
+        let p2 = parse_net_dev_excluding(n2, &excluded);
+        assert_eq!(p1.len(), 1);
+        assert!(!p1.contains_key("enP1s1"));
+        let d = compute_net_delta(&p1, &p2, 1000);
+        assert_eq!(d.rx_kib_s, 10);
+        assert_eq!(d.tx_kib_s, 5);
+        assert_eq!(
+            d.ifaces,
+            vec![NetIfaceSample {
+                iface: "eth0".to_string(),
+                rx_kib: 10,
+                tx_kib: 5,
+            }]
+        );
+    }
+
+    #[test]
     fn parses_block_scheduler() {
         assert_eq!(
             parse_block_scheduler("none [mq-deadline] kyber\n").as_deref(),
@@ -1675,6 +1720,14 @@ cpu cores\t: 2
         let genoa = classify_cpu_sku("AMD EPYC 9454 48-Core Processor", "6.8.0");
         assert_eq!(genoa.sku_key.as_deref(), Some("epyc-9454"));
         assert_eq!(genoa.sku_tier.as_deref(), Some("fast"));
+
+        let turin = classify_cpu_sku("AMD EPYC 9V45 96-Core Processor", "7.0.0-1024-azure");
+        assert_eq!(turin.sku_key.as_deref(), Some("epyc-9v45"));
+        assert_eq!(turin.sku_tier.as_deref(), Some("fast"));
+
+        let gnr = classify_cpu_sku("Intel(R) Xeon(R) 6973P-C", "7.0.0-1024-azure");
+        assert_eq!(gnr.sku_key.as_deref(), Some("xeon-6973p-c"));
+        assert_eq!(gnr.sku_tier.as_deref(), Some("fast"));
 
         let grav4 = classify_cpu_sku("ARM Neoverse-V2", "6.8.0");
         assert_eq!(grav4.sku_key.as_deref(), Some("graviton-4"));
